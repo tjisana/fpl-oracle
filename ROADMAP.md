@@ -10,7 +10,77 @@ squad this week — surfaced in a web app, deployed in the cloud.
 
 ---
 
-## NOW — GW11 decided (Sat 2026-11-21, deadline 11:00 UTC); building the harvest autopilot
+## NOW — GW15 decided (Sat 2026-12-12, deadline 13:30 UTC); paid Gemini is on; clean start for GW16
+
+**Next deadline: GW16, Sat 2026-12-19 11:00 UTC.** Chips left (first set, expire
+after GW19, deadline Fri 2027-01-01 18:30 UTC): Free Hit, Bench Boost. A full
+second set arrives at GW20. Used: 3xc (GW3), wildcard (GW4). No blank or double
+gameweeks scheduled through GW20.
+
+**GW16 start checklist (do in order):**
+1. Grade GW15 below (points, rank, Haaland (C) vs Chelsea, Gabriel, Tavernier on
+   the bench).
+2. Confirm the free-transfer count from the FPL app (the pipeline still assumes 1).
+3. Run `uv run python -m fpl_oracle.ingest.autopilot tick --dry-run`, then a real
+   tick, early in the week. A real tick is what syncs the ledger, so `status`
+   is only trustworthy after one. A tick harvests the WHOLE backlog (see below).
+4. `harvest --gameweek 16 --backstop-hours 24` near the deadline; `ingest.status`
+   for coverage; extraction + pipeline only on the owner's explicit yes (spends
+   Claude credits).
+5. Check the Gemini prepaid balance in AI Studio (billing page) before a big run.
+6. Look for chip-timing talk for GW17-19: Pras plans Free Hit GW18, Holly Shand
+   GW19, FPL Focal Bench Boost GW16. Decide the Free Hit week by GW18 at the latest.
+
+**GW15 (run `20261212T051618Z-e18bbc8`, deadline Sat 13:30 UTC):** 12/14
+creators (Bakar, Hints no GW15 video). Transfer Virgil (knee, 50%) -> Gabriel
+(7 backers, +£1.7m, bank £2.8m -> £1.1m, 1 FT). 4-3-3: Kinsky; Gabriel, Van
+Hecke, De Cuyper, Tarkowski; Wirtz (VC), Gross, Rogers; Haaland (C), Evanilson,
+N.Jackson. Bench: Tavernier (4 yellows, BOU away at ARS), Slater, Thomas,
+Dubravka. No chip: only 2 of 12 creators Free Hit this week and one transfer
+closes +5.77 of the +6.27 wildcard gap. Nuance pass NOT run. To grade.
+
+**GW14 GRADED** (run `20261204T195521Z-e18bbc8`): Palmer -> Tavernier (1 FT).
+37 pts, overall points 823, rank 1,216,458. Bench Slater, Tarkowski (suspended).
+**GW13 GRADED:** 2 FT used (Silva -> Van Hecke, Calafiori -> Virgil). 47 pts,
+rank ~902k. Harvest was 88% fresh, mostly captions.
+**GW12 GRADED:** 45 pts vs avg 46. Captain miss: Jackson (C) over Haaland cost
+about 7 pts (my advice, acknowledged). Slater scored 13 on the bench.
+**GW11 GRADED:** 49 pts vs avg 35.
+
+**Paid Gemini (set up 2026-12-12).** The key behind `GEMINI_API_KEY` is now Tier 1 · Prepay. `DEFAULT_GEMINI_DAILY_LIMITS`
+raised 18 -> 100 (`ingest/harvest.py`). First paid run: 14 requests for 12
+creators with no 503s, then a real tick burned 63 more (77 on the 2026-12-11
+Pacific day) on 39 videos including old chip/Free-Hit drafts. Not proven that
+paid always avoids 503s, only that none appeared in these runs. Check the
+prepaid balance after big runs.
+- **Open decision:** `DEFAULT_RESERVE_REQUESTS = 10` (`autopilot_budget.py`) was sized for
+  an 18/day limit; against 100 the deadline-window reserve is only 10%. Consider 20-25.
+- **A real `tick` harvests the entire backlog**, not just the newest video per
+  creator (the standalone `harvest` takes the newest per creator). With a
+  100-request cap that can spend most of a day's budget; watch it.
+- **Harvest-state vs ledger sync gap:** `harvest` writes `data/ingest_state/{gw}.json`
+  but the ledger (`ledger.json`) only syncs on a real tick, so `ingest.status`
+  says THIN (even 17%) right after a successful harvest. Fix: have `harvest`
+  update the ledger, or have `status` read both.
+- **Captions were IpBlocked from this laptop on 2026-12-11**; Gemini paid
+  is now the primary route, captions the backstop.
+- **The 3-hourly CronCreate scan loop failed** to run reliably after GW13 and
+  was deleted. Scheduling belongs in the AWS autopilot (M2, `docs/autopilot-spec.md`,
+  still unbuilt).
+- **`autopilot` CLI only has `tick`;** `status` lives in `ingest.status`, harvest in
+  `ingest.harvest`.
+
+**Pipeline issues still open (none fixed this stretch):** (1) free transfers not
+derived (assumes 1); (2) forced-move ranking dominated by price; (3) captain
+elected from the solver's squad, not mine, and no vice-captain output;
+(4) the transfer score is a coefficient delta that penalises swaps that save
+money (Palmer -> Tavernier -1.74 despite consensus +0.86); (5) `ingest.status`
+ignores a creator's non-newest transcript; (6) the nuance pass is separate and
+paid, run only on request.
+
+---
+
+## EARLIER — GW9-GW11 (building the harvest autopilot)
 
 GW9 (deadline Sat 2026-10-31, no pipeline run — judgement call): João Pedro
 -> Jackson. GRADED: 78 pts, week rank 112,753, OR 1.23M -> 548k.

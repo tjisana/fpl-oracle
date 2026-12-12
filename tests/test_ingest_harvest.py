@@ -297,7 +297,7 @@ class TestBudgetAndPriority:
         assert state.videos["vid-long"].gemini_requests_used == 3
         assert state.videos["vid-short"].gemini_requests_used == 1
         assert used(config) == 4
-        assert result.gemini_budget_left == {MODEL: 14}
+        assert result.gemini_budget_left == {MODEL: h.DEFAULT_GEMINI_DAILY_LIMITS[MODEL] - 4}
         assert result.gemini_requests_this_run == 4
 
     def test_a_video_the_remaining_budget_cannot_cover_uses_captions_immediately(
@@ -753,7 +753,9 @@ class TestDryRun:
         result = h.plan_harvest(
             9, [target("a", 0.9), target("b", 0.5)], FAR_DEADLINE, config, now=Clock().now
         )
-        assert result.gemini_budget_left == {MODEL: 16}  # 18 - 1 spent - 1 planned
+        assert result.gemini_budget_left == {
+            MODEL: h.DEFAULT_GEMINI_DAILY_LIMITS[MODEL] - 2
+        }  # 1 spent, 1 planned
         assert used(config) == 1  # unchanged
 
 

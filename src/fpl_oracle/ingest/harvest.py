@@ -93,10 +93,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_STATE_DIR = Path("data/ingest_state")
 
-# Free-tier cap observed for this model is 20 requests/day; 2 are kept spare.
+# Paid Tier 1 (prepay) since 2026-12-12; the free tier was 20/day and we used 18.
 # Adding a model with its own limit is a change to this mapping only; order
 # is the order models are tried.
-DEFAULT_GEMINI_DAILY_LIMITS: Mapping[str, int] = {"gemini-3.5-flash": 18}
+DEFAULT_GEMINI_DAILY_LIMITS: Mapping[str, int] = {"gemini-3.5-flash": 100}
 
 QUOTA_TZ = ZoneInfo("America/Los_Angeles")
 

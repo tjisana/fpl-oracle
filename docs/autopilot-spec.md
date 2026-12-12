@@ -20,7 +20,7 @@ is", then recommend from whatever exists. Not a guarantee of completeness.
   requests per video (30-min windows).
 - Listing uploads costs 1 YouTube API unit per channel (10,000/day quota):
   scanning is effectively free. The scarce resource is Gemini requests
-  (free tier: 18/day used by us, reset 08:00 UTC; failed attempts count).
+  (free tier: 18/day used by us, reset 08:00 UTC; failed attempts count; paid Tier 1 since 2026-12-12, limit now 100/day).
 - YouTube blocks the captions library from AWS IPs (CloudShell test
   2026-11-06: `RequestBlocked`). Gemini reads the video from Google's side
   and is expected to work from AWS (UNTESTED; needs the key in AWS).
@@ -87,7 +87,7 @@ final 1.0, transfers/plan 0.6, other 0.3, review/live/show 0 (skip).
 
 ## Budget policy (extends harvest-spec §4-5)
 
-Daily limit stays 18 (config). Per Pacific quota day:
+Daily limit was 18 (free tier); now 100 on paid Tier 1 (config). Per Pacific quota day:
 
 1. Order pending videos by `creator_weight x kind_multiplier`, then newest.
 2. **Final-window reserve:** a quota day that overlaps the 36 h before the
