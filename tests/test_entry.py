@@ -451,20 +451,192 @@ class TestDeriveFreeTransfers:
 
         assert result.free_transfers == entry.FREE_TRANSFER_CAP == 5
 
-    def test_wildcard_week_does_not_draw_down_the_bank(self) -> None:
-        # GW2: wildcard played, 8 transfers made at 0 cost — must NOT
-        # reduce the free-transfer bank the way an unchipped week would.
+    def test_wildcard_week_keeps_the_bank_and_flags_it_unconfirmed(self) -> None:
+        # GW2: wildcard played; FPL's history reports 0 event_transfers while
+        # the log lists every swap, so the cross-check must not abort. The bank
+        # is untouched (1) and +1 accrues for GW3 -> 2, but the count passes
+        # through a chip week with no anchor after it, so it is flagged.
         result = entry.derive_free_transfers(
             target_gameweek=3,
             started_event=1,
-            history=[_gw_history(1, 0), _gw_history(2, event_transfers=8, event_transfers_cost=0)],
+            history=[_gw_history(1, 0), _gw_history(2, event_transfers=0, event_transfers_cost=0)],
             chips=[client.ChipPlay(name="wildcard", event=2)],
             transfers=[_transfer_record(2) for _ in range(8)],
         )
 
-        # ft stays at 1 through GW2 (untouched by the wildcard), then +1
-        # accrual for GW3 -> 2.
         assert result.free_transfers == 2
+        assert "UNCONFIRMED" in result.note
+
+    def test_free_hit_week_keeps_the_bank(self) -> None:
+        # 1 into GW2, unused -> 2 into GW3 -> 3 into GW4. Free hit in GW4 with
+        # the log/history disagreement a chip week has: bank untouched, +1 = 4.
+        history = [_gw_history(gw, 0) for gw in (1, 2, 3, 4)]
+        result = entry.derive_free_transfers(
+            target_gameweek=5,
+            started_event=1,
+            history=history,
+            chips=[client.ChipPlay(name="freehit", event=4)],
+            transfers=[_transfer_record(4) for _ in range(9)],
+        )
+
+        assert result.free_transfers == 4
+
+    def test_anchor_is_returned_when_it_is_the_target_week(self) -> None:
+        result = entry.derive_free_transfers(
+            target_gameweek=10,
+            started_event=1,
+            history=[],
+            chips=[],
+            transfers=[],
+            anchors={10: 2},
+        )
+
+        assert result.free_transfers == 2
+        assert "owner-confirmed" in result.note
+
+    def test_replay_restarts_from_the_latest_anchor(self) -> None:
+        # Anchor: 2 into GW10. GW10 uses 1 (-> 1, +1 = 2 into GW11), GW11
+        # uses 2 (-> 0, +1 = 1 into GW12). History before GW10 is not needed
+        # and not even supplied.
+        result = entry.derive_free_transfers(
+            target_gameweek=12,
+            started_event=1,
+            history=[_gw_history(10, 1), _gw_history(11, 2)],
+            chips=[],
+            transfers=[_transfer_record(10), _transfer_record(11), _transfer_record(11)],
+            anchors={10: 2, 4: 5},
+        )
+
+        assert result.free_transfers == 1
+        assert "GW10" in result.note
+
+    def test_anchor_after_the_target_is_ignored(self) -> None:
+        result = entry.derive_free_transfers(
+            target_gameweek=2,
+            started_event=1,
+            history=[_gw_history(1, 0)],
+            chips=[],
+            transfers=[],
+            anchors={10: 5},
+        )
+
+        assert result.free_transfers == 1
+
+    def test_non_chip_disagreement_still_aborts_with_an_anchor(self) -> None:
+        result = entry.derive_free_transfers(
+            target_gameweek=12,
+            started_event=1,
+            history=[_gw_history(10, 1), _gw_history(11, 0)],
+            chips=[],
+            transfers=[_transfer_record(10), _transfer_record(11)],
+            anchors={10: 2},
+        )
+
+        assert result.free_transfers is None
+
+    def test_load_anchors_reads_only_the_requested_entry(self, tmp_path) -> None:
+        path = tmp_path / "anchors.json"
+        path.write_text('{"entries": {"1": {"10": 2, "11": 3}, "2": {"5": 5}}}', encoding="utf-8")
+
+        assert entry.load_ft_anchors(1, path) == {10: 2, 11: 3}
+        assert entry.load_ft_anchors(99, path) == {}
+        assert entry.load_ft_anchors(1, tmp_path / "missing.json") == {}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '{"entries": []}',
+            '{"entries": {"1": {"x": 2}}}',
+            '{"entries": {"1": {"10": 2.7}}}',
+            '{"entries": {"1": {"10": 0}}}',
+            '{"entries": {"1": {"10": 9}}}',
+            "[]",
+            '{"entires": {"1": {"10": 2}}}',
+            '{"entries": {"1": {"-3": 2}}}',
+        ],
+    )
+    def test_load_anchors_rejects_malformed_files(self, tmp_path, body: str) -> None:
+        path = tmp_path / "anchors.json"
+        path.write_text(body, encoding="utf-8")
+
+        with pytest.raises(ValueError):
+            entry.load_ft_anchors(1, path)
+
+    def test_invalid_anchors_file_gives_none_with_a_note_not_an_exception(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def boom(_entry_id: int) -> dict[int, int]:
+            raise ValueError("bad file")
+
+        summary = client.EntrySummary(
+            entry_id=1,
+            team_name="t",
+            player_first_name="a",
+            player_last_name="b",
+            summary_overall_rank=None,
+            summary_overall_points=None,
+            started_event=1,
+            last_deadline_bank=None,
+            last_deadline_value=None,
+        )
+        monkeypatch.setattr(entry.client, "get_entry", lambda _i: summary)
+        monkeypatch.setattr(
+            entry.client,
+            "get_entry_history",
+            lambda _i: client.EntryHistory(entry_id=1, past=[]),
+        )
+        monkeypatch.setattr(entry.client, "get_transfers", lambda _i: [])
+        monkeypatch.setattr(entry, "load_ft_anchors", boom)
+
+        result = entry.fetch_free_transfers(entry_id=1, target_gameweek=5)
+
+        assert result.free_transfers is None
+        assert "not guessing" in result.note
+
+    def test_shipped_anchor_file_is_valid(self) -> None:
+        anchors = entry.load_ft_anchors(6460595)
+
+        assert anchors
+        assert all(1 <= count <= entry.FREE_TRANSFER_CAP for count in anchors.values())
+
+    def test_wildcard_after_the_anchor_is_flagged_unconfirmed(self) -> None:
+        result = entry.derive_free_transfers(
+            target_gameweek=14,
+            started_event=1,
+            history=[_gw_history(11, 0), _gw_history(12, 0), _gw_history(13, 0)],
+            chips=[client.ChipPlay(name="wildcard", event=12)],
+            transfers=[_transfer_record(12) for _ in range(8)],
+            anchors={11: 2},
+        )
+
+        assert "UNCONFIRMED" in result.note
+
+    def test_wildcard_before_the_anchor_is_not_flagged(self) -> None:
+        result = entry.derive_free_transfers(
+            target_gameweek=12,
+            started_event=1,
+            history=[_gw_history(10, 1), _gw_history(11, 0)],
+            chips=[client.ChipPlay(name="wildcard", event=4)],
+            transfers=[_transfer_record(10)],
+            anchors={10: 2},
+        )
+
+        # 2 into GW10, -1 used, +1 -> 2 into GW11, none used, +1 -> 3.
+        assert result.free_transfers == 3
+        assert "UNCONFIRMED" not in result.note
+
+    def test_hit_week_from_an_anchor_floors_at_zero_then_accrues(self) -> None:
+        # Anchor 2 into GW10, 3 transfers made (a -4 hit) -> 0, +1 -> 1.
+        result = entry.derive_free_transfers(
+            target_gameweek=11,
+            started_event=1,
+            history=[_gw_history(10, 3, event_transfers_cost=4)],
+            chips=[],
+            transfers=[_transfer_record(10) for _ in range(3)],
+            anchors={10: 2},
+        )
+
+        assert result.free_transfers == 1
 
     def test_missing_gameweek_history_returns_none(self) -> None:
         result = entry.derive_free_transfers(

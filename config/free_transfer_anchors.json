@@ -1,0 +1,9 @@
+{
+  "_comment": "Owner-confirmed free transfers: entries[entry_id][gameweek] = count available INTO that gameweek (before its transfers), read off the FPL app. The replay restarts from the latest anchor at or before the target gameweek. Add a line whenever you confirm the number in the app.",
+  "entries": {
+    "6460595": {
+      "10": 2,
+      "11": 2
+    }
+  }
+}

@@ -18,9 +18,9 @@ second set arrives at GW20. Used: 3xc (GW3), wildcard (GW4). No blank or double
 gameweeks scheduled through GW20.
 
 **GW16 start checklist (do in order):**
-1. Grade GW15 below (points, rank, Haaland (C) vs Chelsea, Gabriel, Tavernier on
-   the bench).
-2. Confirm the free-transfer count from the FPL app (the pipeline still assumes 1).
+1. ~~Grade GW15~~ — done below (64 pts vs avg 50).
+2. Read the free-transfer count off the FPL app BEFORE queuing any transfer and add
+   it to `config/free_transfer_anchors.json` (derivation now gives 1 for GW16).
 3. Run `uv run python -m fpl_oracle.ingest.autopilot tick --dry-run`, then a real
    tick, early in the week. A real tick is what syncs the ledger, so `status`
    is only trustworthy after one. A tick harvests the WHOLE backlog (see below).
@@ -32,12 +32,13 @@ gameweeks scheduled through GW20.
    GW19, FPL Focal Bench Boost GW16. Decide the Free Hit week by GW18 at the latest.
 
 **GW15 (run `20261212T051618Z-e18bbc8`, deadline Sat 13:30 UTC):** 12/14
-creators (Bakar, Hints no GW15 video). Transfer Virgil (knee, 50%) -> Gabriel
+creators (Bakar, Hints no GW15 video). GRADED: 64 pts vs avg 50, week rank
+2.48M, OR 1,216,458 -> 1,097,663, 3 pts on the bench. Transfer Virgil (knee, 50%) -> Gabriel
 (7 backers, +£1.7m, bank £2.8m -> £1.1m, 1 FT). 4-3-3: Kinsky; Gabriel, Van
 Hecke, De Cuyper, Tarkowski; Wirtz (VC), Gross, Rogers; Haaland (C), Evanilson,
 N.Jackson. Bench: Tavernier (4 yellows, BOU away at ARS), Slater, Thomas,
 Dubravka. No chip: only 2 of 12 creators Free Hit this week and one transfer
-closes +5.77 of the +6.27 wildcard gap. Nuance pass NOT run. To grade.
+closes +5.77 of the +6.27 wildcard gap. Nuance pass run afterwards (changed nothing; it covers the solver's squad, not mine).
 
 **GW14 GRADED** (run `20261204T195521Z-e18bbc8`): Palmer -> Tavernier (1 FT).
 37 pts, overall points 823, rank 1,216,458. Bench Slater, Tarkowski (suspended).
@@ -70,8 +71,16 @@ prepaid balance after big runs.
 - **`autopilot` CLI only has `tick`;** `status` lives in `ingest.status`, harvest in
   `ingest.harvest`.
 
-**Pipeline issues still open (none fixed this stretch):** (1) free transfers not
-derived (assumes 1); (2) forced-move ranking dominated by price; (3) captain
+**Free transfers FIXED (2026-12-14):** the derivation aborted on the GW4 wildcard
+(history reports 0 transfers in a chip week, the log lists 9). It now skips that
+check in chip weeks and restarts from owner-confirmed counts in
+`config/free_transfer_anchors.json` (anchors for GW10, GW11 from earlier owner
+reads). Wildcard/free hit both preserve the bank per the documented rule; a
+replay that crosses a chip week after the latest anchor is flagged UNCONFIRMED
+in the report note. Unanchored, the replay still reads 3 into GW10 where the
+owner read 2 — so the wildcard rule is unproven; keep anchoring weekly.
+
+**Pipeline issues still open:** (2) forced-move ranking dominated by price; (3) captain
 elected from the solver's squad, not mine, and no vice-captain output;
 (4) the transfer score is a coefficient delta that penalises swaps that save
 money (Palmer -> Tavernier -1.74 despite consensus +0.86); (5) `ingest.status`

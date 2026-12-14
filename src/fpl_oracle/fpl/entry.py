@@ -28,22 +28,31 @@ Two things this module is careful to get right, per the task spec:
    transfers available" directly. `derive_free_transfers` replays the
    season's `entry/history` (`current`, `event_transfers`) and
    `entry/transfers` records against the known accrual rule (+1/gameweek,
-   capped at 5 per the fpl-domain skill's squad-rules section; a
-   Wildcard/Free Hit gameweek neither costs nor draws down the bank) and
-   cross-checks the two data sources against each other. Any gap or
-   disagreement returns `None` with a reason attached rather than a
-   guessed number the owner might act on.
+   capped at 5 per the fpl-domain skill's squad-rules section; a Wildcard or
+   Free Hit week leaves the bank alone, flagged unconfirmed) and cross-checks the
+   two data sources against each other outside chip weeks. The replay
+   restarts from the latest owner-confirmed count in
+   `config/free_transfer_anchors.json`. Any gap or disagreement returns
+   `None` with a reason attached rather than a guessed number the owner
+   might act on.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Annotated
 
 from dotenv import load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from fpl_oracle.fpl import client
 from fpl_oracle.fpl.players import PlayerDB, Position
+
+logger = logging.getLogger(__name__)
 
 # FPL numbers a squad's picks 1-15; 1-11 are the starting XI.
 XI_SIZE = 11
@@ -58,10 +67,21 @@ FREE_TRANSFER_CAP = 5
 
 # Chip names (as the API spells them, lowercase) that suspend
 # free-transfer bookkeeping for the gameweek they're played: transfers
-# made that week cost nothing, and — this is the part that's easy to get
-# wrong — do NOT draw down the accumulated free-transfer bank either. The
-# bank carries through unchanged into the following week's +1 accrual.
+# made that week cost nothing and do not draw the bank down; it carries into
+# the following week's +1 accrual. That is the documented rule but UNCONFIRMED
+# against this owner's data (one replay through the GW4 wildcard gave 3 into
+# GW10 where the owner read 2, possibly because the app was read after a
+# transfer was queued). So any count that replays through a chip week after
+# the latest owner-confirmed anchor is flagged as unconfirmed in its note.
 _FT_EXEMPT_CHIPS = frozenset({"wildcard", "freehit"})
+
+# Owner-confirmed free-transfer counts, read off the FPL app. Each entry
+# says "heading INTO gameweek N (before its transfers) the owner had K free
+# transfers". The replay restarts from the latest anchor at or before the
+# target, so an early-season rule ambiguity (e.g. how a wildcard week affects
+# the bank) cannot leak into current numbers. Update it whenever the owner
+# reads the count off the app; the file is committed so the history is kept.
+FT_ANCHORS_PATH = Path(__file__).resolve().parents[3] / "config" / "free_transfer_anchors.json"
 
 
 class EntryIdNotConfiguredError(RuntimeError):
@@ -249,6 +269,7 @@ def derive_free_transfers(
     history: list[client.GameweekHistory],
     chips: list[client.ChipPlay],
     transfers: list[client.TransferRecord],
+    anchors: Mapping[int, int] | None = None,
 ) -> FreeTransferResult:
     """Replay the accrual rule (see module docstring, point 2) across
     every completed gameweek from `started_event` up to
@@ -273,7 +294,18 @@ def derive_free_transfers(
             ),
         )
 
-    required_events = list(range(started_event, target_gameweek))
+    # Restart from the latest owner-confirmed anchor at or before the target.
+    anchor_gw = max(
+        (g for g in (anchors or {}) if started_event < g <= target_gameweek), default=None
+    )
+    if anchors and anchor_gw == target_gameweek:
+        return FreeTransferResult(
+            free_transfers=anchors[anchor_gw],
+            note=f"owner-confirmed count for GW{target_gameweek} (config/free_transfer_anchors.json)",
+        )
+
+    replay_start = started_event if anchor_gw is None else anchor_gw
+    required_events = list(range(replay_start, target_gameweek))
     by_event = {h.event: h for h in history}
     missing = [gw for gw in required_events if gw not in by_event]
     if missing:
@@ -294,13 +326,18 @@ def derive_free_transfers(
     # after the manager's first (gameweek 1 itself, or `started_event` for
     # a manager who joined mid-season, is initial squad selection, not a
     # transfer week).
-    free_transfers = 1
+    free_transfers = 1 if anchor_gw is None or not anchors else anchors[anchor_gw]
     for gw in required_events:
         if gw == started_event:
             continue
         gw_history = by_event[gw]
         made = transfers_by_event.get(gw, 0)
-        if made != gw_history.event_transfers:
+        chip = chip_by_event.get(gw)
+        # In a wildcard / free-hit week the public history reports 0
+        # event_transfers while the transfers log lists every swap, so the
+        # two sources legitimately disagree there. The week neither costs nor
+        # draws down the bank, so the disagreement is not an error.
+        if chip not in _FT_EXEMPT_CHIPS and made != gw_history.event_transfers:
             return FreeTransferResult(
                 free_transfers=None,
                 note=(
@@ -309,18 +346,66 @@ def derive_free_transfers(
                     "aborted rather than guessed"
                 ),
             )
-        chip = chip_by_event.get(gw)
         if chip not in _FT_EXEMPT_CHIPS:
             free_transfers = max(free_transfers - made, 0)
         free_transfers = min(free_transfers + 1, FREE_TRANSFER_CAP)
 
+    crossed_chip = any(chip_by_event.get(gw) in _FT_EXEMPT_CHIPS for gw in required_events)
+    unconfirmed = (
+        " UNCONFIRMED: the replay passes through a wildcard/free-hit week and no "
+        "owner-confirmed count comes after it; confirm the number in the FPL app and add it to "
+        "config/free_transfer_anchors.json."
+        if crossed_chip
+        else ""
+    )
     return FreeTransferResult(
         free_transfers=free_transfers,
         note=(
             f"derived by replaying {len(required_events)} completed gameweek(s) of "
             "transfer history against the +1/gameweek, cap-5 accrual rule"
+            + (
+                ""
+                if anchor_gw is None
+                else f", starting from the owner-confirmed count for GW{anchor_gw}"
+            )
+            + unconfirmed
         ),
     )
+
+
+class _AnchorFile(BaseModel):
+    """Shape of config/free_transfer_anchors.json; validation here is the
+    whole point, since a silently-misread owner-confirmed number would be
+    worse than none."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    comment: str | None = Field(default=None, alias="_comment")
+    entries: dict[
+        str,
+        dict[
+            Annotated[int, Field(ge=1, le=38)],
+            Annotated[int, Field(ge=1, le=FREE_TRANSFER_CAP, strict=True)],
+        ],
+    ]
+
+
+def load_ft_anchors(entry_id: int, path: Path = FT_ANCHORS_PATH) -> dict[int, int]:
+    """Owner-confirmed free-transfer counts for `entry_id` (gameweek -> count).
+
+    Read the number off the app BEFORE queuing any transfer for that gameweek
+    (the app shows what is left, not what was available). A missing file means
+    "no anchors" (logged, since it silently weakens the derivation); a
+    malformed file raises, and `fetch_free_transfers` turns that into
+    `free_transfers=None` with a note.
+    """
+    if not path.exists():
+        logger.warning(
+            "free-transfer anchors file not found at %s; replaying from the season start", path
+        )
+        return {}
+    parsed = _AnchorFile.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    return dict(parsed.entries.get(str(entry_id), {}))
 
 
 def fetch_free_transfers(entry_id: int, target_gameweek: int) -> FreeTransferResult:
@@ -342,10 +427,19 @@ def fetch_free_transfers(entry_id: int, target_gameweek: int) -> FreeTransferRes
 
     transfers = client.get_transfers(entry_id)
 
+    try:
+        anchors = load_ft_anchors(entry_id)
+    except (ValueError, OSError) as e:
+        return FreeTransferResult(
+            free_transfers=None,
+            note=f"free-transfer anchors file is unreadable or invalid ({e}) — not guessing",
+        )
+
     return derive_free_transfers(
         target_gameweek=target_gameweek,
         started_event=entry_summary.started_event,
         history=history.current,
         chips=history.chips,
         transfers=transfers,
+        anchors=anchors,
     )
