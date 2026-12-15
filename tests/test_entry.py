@@ -451,11 +451,10 @@ class TestDeriveFreeTransfers:
 
         assert result.free_transfers == entry.FREE_TRANSFER_CAP == 5
 
-    def test_wildcard_week_keeps_the_bank_and_flags_it_unconfirmed(self) -> None:
+    def test_wildcard_week_leaves_the_count_unchanged(self) -> None:
         # GW2: wildcard played; FPL's history reports 0 event_transfers while
-        # the log lists every swap, so the cross-check must not abort. The bank
-        # is untouched (1) and +1 accrues for GW3 -> 2, but the count passes
-        # through a chip week with no anchor after it, so it is flagged.
+        # the log lists every swap, so the cross-check must not abort. Official
+        # rule: saved transfers are retained, no +1 in the chip week: 1 stays 1.
         result = entry.derive_free_transfers(
             target_gameweek=3,
             started_event=1,
@@ -464,12 +463,11 @@ class TestDeriveFreeTransfers:
             transfers=[_transfer_record(2) for _ in range(8)],
         )
 
-        assert result.free_transfers == 2
-        assert "UNCONFIRMED" in result.note
+        assert result.free_transfers == 1
 
-    def test_free_hit_week_keeps_the_bank(self) -> None:
-        # 1 into GW2, unused -> 2 into GW3 -> 3 into GW4. Free hit in GW4 with
-        # the log/history disagreement a chip week has: bank untouched, +1 = 4.
+    def test_free_hit_week_leaves_the_count_unchanged(self) -> None:
+        # 1 into GW2, unused -> 2 into GW3 -> 3 into GW4. Free hit in GW4:
+        # count stays 3 into GW5 (official: "still have 2 ... after the chip").
         history = [_gw_history(gw, 0) for gw in (1, 2, 3, 4)]
         result = entry.derive_free_transfers(
             target_gameweek=5,
@@ -479,7 +477,7 @@ class TestDeriveFreeTransfers:
             transfers=[_transfer_record(4) for _ in range(9)],
         )
 
-        assert result.free_transfers == 4
+        assert result.free_transfers == 3
 
     def test_anchor_is_returned_when_it_is_the_target_week(self) -> None:
         result = entry.derive_free_transfers(
@@ -599,7 +597,48 @@ class TestDeriveFreeTransfers:
         assert anchors
         assert all(1 <= count <= entry.FREE_TRANSFER_CAP for count in anchors.values())
 
-    def test_wildcard_after_the_anchor_is_flagged_unconfirmed(self) -> None:
+    def test_accrual_resumes_after_a_mid_replay_chip(self) -> None:
+        # 1 into GW2, 2 into GW3, 3 into GW4; wildcard GW4 keeps 3 into GW5;
+        # GW5 uses 1 -> 2, +1 = 3 into GW6; GW6 unused -> 4 into GW7.
+        history = [_gw_history(1, 0), _gw_history(2, 0), _gw_history(3, 0), _gw_history(4, 0)]
+        history += [_gw_history(5, 1), _gw_history(6, 0)]
+        result = entry.derive_free_transfers(
+            target_gameweek=7,
+            started_event=1,
+            history=history,
+            chips=[client.ChipPlay(name="wildcard", event=4)],
+            transfers=[_transfer_record(4) for _ in range(9)] + [_transfer_record(5)],
+        )
+
+        assert result.free_transfers == 4
+
+    def test_chip_at_the_cap_stays_at_the_cap(self) -> None:
+        history = [_gw_history(gw, 0) for gw in range(1, 8)]
+        result = entry.derive_free_transfers(
+            target_gameweek=8,
+            started_event=1,
+            history=history,
+            chips=[client.ChipPlay(name="freehit", event=7)],
+            transfers=[_transfer_record(7) for _ in range(6)],
+        )
+
+        assert result.free_transfers == entry.FREE_TRANSFER_CAP
+
+    def test_chip_in_the_anchor_week_returns_the_anchor_value(self) -> None:
+        result = entry.derive_free_transfers(
+            target_gameweek=12,
+            started_event=1,
+            history=[_gw_history(11, 0)],
+            chips=[client.ChipPlay(name="wildcard", event=11)],
+            transfers=[_transfer_record(11) for _ in range(8)],
+            anchors={11: 2},
+        )
+
+        assert result.free_transfers == 2
+
+    def test_wildcard_after_the_anchor_keeps_the_count(self) -> None:
+        # Anchor 2 into GW11; GW11 unused -> 3 into GW12; wildcard GW12 keeps 3
+        # into GW13; GW13 unused -> 4 into GW14.
         result = entry.derive_free_transfers(
             target_gameweek=14,
             started_event=1,
@@ -609,21 +648,19 @@ class TestDeriveFreeTransfers:
             anchors={11: 2},
         )
 
-        assert "UNCONFIRMED" in result.note
+        assert result.free_transfers == 4
 
-    def test_wildcard_before_the_anchor_is_not_flagged(self) -> None:
+    def test_bench_boost_week_spends_and_accrues_normally(self) -> None:
+        # 1 into GW2; bench boost week with 1 transfer: 1-1=0, +1 = 1 into GW3.
         result = entry.derive_free_transfers(
-            target_gameweek=12,
+            target_gameweek=3,
             started_event=1,
-            history=[_gw_history(10, 1), _gw_history(11, 0)],
-            chips=[client.ChipPlay(name="wildcard", event=4)],
-            transfers=[_transfer_record(10)],
-            anchors={10: 2},
+            history=[_gw_history(1, 0), _gw_history(2, 1)],
+            chips=[client.ChipPlay(name="bboost", event=2)],
+            transfers=[_transfer_record(2)],
         )
 
-        # 2 into GW10, -1 used, +1 -> 2 into GW11, none used, +1 -> 3.
-        assert result.free_transfers == 3
-        assert "UNCONFIRMED" not in result.note
+        assert result.free_transfers == 1
 
     def test_hit_week_from_an_anchor_floors_at_zero_then_accrues(self) -> None:
         # Anchor 2 into GW10, 3 transfers made (a -4 hit) -> 0, +1 -> 1.

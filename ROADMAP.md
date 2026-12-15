@@ -13,7 +13,7 @@ squad this week — surfaced in a web app, deployed in the cloud.
 ## NOW — GW15 decided (Sat 2026-12-12, deadline 13:30 UTC); paid Gemini is on; clean start for GW16
 
 **Next deadline: GW16, Sat 2026-12-19 11:00 UTC.** Chips left (first set, expire
-after GW19, deadline Fri 2027-01-01 18:30 UTC): Free Hit, Bench Boost. A full
+after GW19, deadline Fri 2027-01-01 13:30 UK time per the official rules page; Free Hit can't be played in consecutive weeks): Free Hit, Bench Boost. A full
 second set arrives at GW20. Used: 3xc (GW3), wildcard (GW4). No blank or double
 gameweeks scheduled through GW20.
 
@@ -75,10 +75,11 @@ prepaid balance after big runs.
 (history reports 0 transfers in a chip week, the log lists 9). It now skips that
 check in chip weeks and restarts from owner-confirmed counts in
 `config/free_transfer_anchors.json` (anchors for GW10, GW11 from earlier owner
-reads). Wildcard/free hit both preserve the bank per the documented rule; a
-replay that crosses a chip week after the latest anchor is flagged UNCONFIRMED
-in the report note. Unanchored, the replay still reads 3 into GW10 where the
-owner read 2 — so the wildcard rule is unproven; keep anchoring weekly.
+reads). Rule now read from the official rules page (fantasy.premierleague.com/en/help/rules,
+2026-12-14): a Wildcard or Free Hit retains saved transfers, and the chip week does
+NOT add the +1 ("2 saved before = 2 saved after"). Code fixed to match; the
+unanchored replay now agrees with the owner's GW10 read of 2. Cap 5, hit -4 confirmed.
+Anchors remain as a safety net; re-read the count weekly only if a rule seems off.
 
 **Pipeline issues still open:** (2) forced-move ranking dominated by price; (3) captain
 elected from the solver's squad, not mine, and no vice-captain output;

@@ -51,7 +51,8 @@ long-stable rules:
 - Starting XI (11 of the 15): exactly 1 GK, ≥3 DEF, ≥1 FWD, 11 total.
 - Captain scores double; vice-captain substitutes if captain doesn't play.
 - 1 free transfer per gameweek (bankable, cap has been 5); extra transfers
-  cost -4 points each.
+  cost -4 points each. Wildcard/Free Hit weeks retain saved transfers and do
+  NOT add the +1 (official rules, read 2026-12-14: "2 saved before = 2 saved after").
 - Chips: Wildcard (x2/season), Free Hit, Bench Boost, Triple Captain —
   verify current-season chip set at season start; the game adds/changes chips
   some years.

@@ -29,7 +29,7 @@ Two things this module is careful to get right, per the task spec:
    season's `entry/history` (`current`, `event_transfers`) and
    `entry/transfers` records against the known accrual rule (+1/gameweek,
    capped at 5 per the fpl-domain skill's squad-rules section; a Wildcard or
-   Free Hit week leaves the bank alone, flagged unconfirmed) and cross-checks the
+   Free Hit week leaves the count unchanged, per the official rules) and cross-checks the
    two data sources against each other outside chip weeks. The replay
    restarts from the latest owner-confirmed count in
    `config/free_transfer_anchors.json`. Any gap or disagreement returns
@@ -65,14 +65,13 @@ ENTRY_ID_ENV_VAR = "FPL_ENTRY_ID"
 # changes it again, update the skill first and this constant second.
 FREE_TRANSFER_CAP = 5
 
-# Chip names (as the API spells them, lowercase) that suspend
-# free-transfer bookkeeping for the gameweek they're played: transfers
-# made that week cost nothing and do not draw the bank down; it carries into
-# the following week's +1 accrual. That is the documented rule but UNCONFIRMED
-# against this owner's data (one replay through the GW4 wildcard gave 3 into
-# GW10 where the owner read 2, possibly because the app was read after a
-# transfer was queued). So any count that replays through a chip week after
-# the latest owner-confirmed anchor is flagged as unconfirmed in its note.
+# Chip names (as the API spells them, lowercase) that suspend free-transfer
+# bookkeeping for the gameweek they're played. Official rules
+# (fantasy.premierleague.com/en/help/rules, read 2026-12-14): "when playing
+# either a Wildcard or your Free Hit chip, any saved free transfers are
+# retained for the following Gameweek. If you had 2 saved free transfers, you
+# will still have 2 saved free transfers the Gameweek after playing the chip."
+# So the chip week neither spends nor accrues: the count is unchanged.
 _FT_EXEMPT_CHIPS = frozenset({"wildcard", "freehit"})
 
 # Owner-confirmed free-transfer counts, read off the FPL app. Each entry
@@ -335,8 +334,8 @@ def derive_free_transfers(
         chip = chip_by_event.get(gw)
         # In a wildcard / free-hit week the public history reports 0
         # event_transfers while the transfers log lists every swap, so the
-        # two sources legitimately disagree there. The week neither costs nor
-        # draws down the bank, so the disagreement is not an error.
+        # two sources legitimately disagree there. The week neither costs, draws
+        # down nor accrues, so the disagreement is not an error.
         if chip not in _FT_EXEMPT_CHIPS and made != gw_history.event_transfers:
             return FreeTransferResult(
                 free_transfers=None,
@@ -346,29 +345,23 @@ def derive_free_transfers(
                     "aborted rather than guessed"
                 ),
             )
-        if chip not in _FT_EXEMPT_CHIPS:
-            free_transfers = max(free_transfers - made, 0)
+        if chip in _FT_EXEMPT_CHIPS:
+            # Official rule: saved transfers are "retained for the following
+            # Gameweek" -- 2 saved before the chip means 2 after. No +1.
+            continue
+        free_transfers = max(free_transfers - made, 0)
         free_transfers = min(free_transfers + 1, FREE_TRANSFER_CAP)
 
-    crossed_chip = any(chip_by_event.get(gw) in _FT_EXEMPT_CHIPS for gw in required_events)
-    unconfirmed = (
-        " UNCONFIRMED: the replay passes through a wildcard/free-hit week and no "
-        "owner-confirmed count comes after it; confirm the number in the FPL app and add it to "
-        "config/free_transfer_anchors.json."
-        if crossed_chip
-        else ""
-    )
     return FreeTransferResult(
         free_transfers=free_transfers,
         note=(
             f"derived by replaying {len(required_events)} completed gameweek(s) of "
-            "transfer history against the +1/gameweek, cap-5 accrual rule"
+            "transfer history against the +1/gameweek, cap-5 accrual rule (chip weeks leave the count unchanged)"
             + (
                 ""
                 if anchor_gw is None
                 else f", starting from the owner-confirmed count for GW{anchor_gw}"
             )
-            + unconfirmed
         ),
     )
 
