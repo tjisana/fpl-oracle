@@ -50,6 +50,7 @@ from fpl_oracle.ingest.autopilot_budget import (
     daily_used,
     demoted_video_ids,
     is_protected_day,
+    live_limits,
     may_spend,
     order_candidates,
     plan_spend,
@@ -285,10 +286,11 @@ def _tick_body(
 
     if dry_run:
         usage = load_usage(hconf.state_dir)
+        live = live_limits(usage, limits, quota_day(now))
         result.planned = plan_spend(
             [r for r in ordered if r.duration_s is not None],
-            used_today=daily_used(usage, limits, quota_day(now)),
-            limit=daily_limit(limits),
+            used_today=daily_used(usage, live, quota_day(now)),
+            limit=daily_limit(live),
             now=now,
             deadline=deadline,
             policy=policy,
@@ -307,8 +309,9 @@ def _tick_body(
         now = clock()
         usage = load_usage(hconf.state_dir)
         cost = request_cost(row.duration_s)
-        used = daily_used(usage, limits, quota_day(now))
-        limit = daily_limit(limits)
+        live = live_limits(usage, limits, quota_day(now))
+        used = daily_used(usage, live, quota_day(now))
+        limit = daily_limit(live)
         # An unknown duration cannot be costed: wait for a scan to fill it.
         affordable = row.duration_s is not None and may_spend(
             row, cost, used_today=used, now=now, deadline=deadline, limit=limit, policy=policy

@@ -43,7 +43,7 @@ no NAT) running `python -m fpl_oracle.ingest.autopilot tick`
   uploads at end. Single flight: an S3 lock object created with a
   conditional write (If-None-Match) and a TTL; a second tick that finds a
   live lock exits.
-- **Secrets:** `GEMINI_API_KEY`, `YOUTUBE_API_KEY` in Secrets Manager (or SSM
+- **Secrets:** `GEMINI_API_KEY` (paid), `GEMINI_API_KEY_FREE` (optional, unbilled project; if absent the job silently runs paid-only), `YOUTUBE_API_KEY` in Secrets Manager (or SSM
   SecureString). The OWNER enters them in the console; nothing is passed
   through chat or the repo.
 - **No captions in AWS:** the task runs with captions disabled
@@ -87,7 +87,7 @@ final 1.0, transfers/plan 0.6, other 0.3, review/live/show 0 (skip).
 
 ## Budget policy (extends harvest-spec §4-5)
 
-Daily limit was 18 (free tier); now 100 on paid Tier 1 (config). Per Pacific quota day:
+Daily limit is per key slot, free first: `<model>@free` (18/day, key `GEMINI_API_KEY_FREE`, added only if set) then the paid `<model>` (100/day); the budget pools live slots only (a dead or 429-exhausted slot leaves the pool). Per Pacific quota day:
 
 1. Order pending videos by `creator_weight x kind_multiplier`, then newest.
 2. **Final-window reserve:** a quota day that overlaps the 36 h before the

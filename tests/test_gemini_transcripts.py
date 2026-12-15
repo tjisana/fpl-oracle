@@ -121,7 +121,7 @@ class TestFetchIsNeverFatal:
         """Matches fetch_transcript's contract so the two are
         interchangeable: a per-video failure never kills the run."""
 
-        def boom():
+        def boom(api_key_env: str = ""):
             raise RuntimeError("API down")
 
         monkeypatch.setattr(gt, "_client", boom)
@@ -136,7 +136,7 @@ class TestLongVideosAreRefusedUpFront:
         monkeypatch.delenv(gt.MAX_VIDEO_SECONDS_ENV_VAR, raising=False)
         monkeypatch.setattr(gt, "load_dotenv", lambda *a, **k: None)
 
-        def boom():
+        def boom(api_key_env: str = ""):
             raise AssertionError("no request should be made for an over-limit video")
 
         monkeypatch.setattr(gt, "_client", boom)
@@ -147,7 +147,7 @@ class TestLongVideosAreRefusedUpFront:
         monkeypatch.setattr(gt, "load_dotenv", lambda *a, **k: None)
         calls: list[int] = []
 
-        def counting_client():
+        def counting_client(api_key_env: str = ""):
             calls.append(1)
             raise RuntimeError("stop here")
 
@@ -159,7 +159,7 @@ class TestLongVideosAreRefusedUpFront:
         monkeypatch.setattr(gt, "load_dotenv", lambda *a, **k: None)
         calls: list[int] = []
 
-        def counting_client():
+        def counting_client(api_key_env: str = ""):
             calls.append(1)
             raise RuntimeError("stop here")
 
@@ -172,7 +172,7 @@ class TestLongVideosAreRefusedUpFront:
         monkeypatch.setattr(gt, "load_dotenv", lambda *a, **k: None)
         calls: list[int] = []
 
-        def counting_client():
+        def counting_client(api_key_env: str = ""):
             calls.append(1)
             raise RuntimeError("stop here")
 
@@ -209,7 +209,7 @@ class TestWallClockDeadline:
             release.set()
 
     def test_reraises_the_callables_own_error(self) -> None:
-        def boom() -> int:
+        def boom(api_key_env: str = "") -> int:
             raise ValueError("bad response")
 
         with pytest.raises(ValueError, match="bad response"):
@@ -232,7 +232,7 @@ class TestWallClockDeadline:
         class _Client:
             models = _Models()
 
-        monkeypatch.setattr(gt, "_client", lambda: _Client())
+        monkeypatch.setattr(gt, "_client", lambda *_a: _Client())
         assert gt.fetch_transcript_via_gemini("v", duration_seconds=60) is None
         assert len(attempts) == gt.MAX_ATTEMPTS
 
@@ -256,7 +256,7 @@ def _fake_client_factory(monkeypatch, responder):
 
     monkeypatch.setattr(gt, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv(gt.GEMINI_API_KEY_ENV_VAR, "test-key")
-    monkeypatch.setattr(gt, "_client", lambda: _Client())
+    monkeypatch.setattr(gt, "_client", lambda *_a: _Client())
     return calls
 
 
@@ -498,7 +498,7 @@ class TestHarvestSeam:
     def test_before_request_does_not_fire_when_the_client_cannot_be_built(
         self, monkeypatch
     ) -> None:
-        def no_key():
+        def no_key(api_key_env: str = ""):
             raise RuntimeError("no key")
 
         monkeypatch.setattr(gt, "_client", no_key)

@@ -81,6 +81,13 @@ NOT add the +1 ("2 saved before = 2 saved after"). Code fixed to match; the
 unanchored replay now agrees with the owner's GW10 read of 2. Cap 5, hit -4 confirmed.
 Anchors remain as a safety net; re-read the count weekly only if a rule seems off.
 
+**Free-then-paid Gemini keys BUILT (2026-12-14):** set `GEMINI_API_KEY_FREE` (key from a
+second Google project with NO billing) in `.env`; the harvester then spends the free key
+first (18/day), handing a video to the paid key on a daily 429, 503, per-minute 429, other
+error or dead key. No free key set = paid only, as before. Known gap: a multi-window video
+that hits a daily 429 mid-way is re-read from scratch on paid; `sourcing.py`'s manual
+`gemini` path still uses the paid key only.
+
 **Pipeline issues still open:** (2) forced-move ranking dominated by price; (3) captain
 elected from the solver's squad, not mine, and no vice-captain output;
 (4) the transfer score is a coefficient delta that penalises swaps that save

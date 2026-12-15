@@ -66,6 +66,22 @@ def in_final_window(published_at: datetime, deadline: datetime, policy: BudgetPo
     return published_at >= deadline - timedelta(hours=policy.final_window_hours)
 
 
+def live_limits(usage: GeminiUsageFile, limits: Mapping[str, int], day: str) -> dict[str, int]:
+    """The slots that can still spend today: not exhausted by a daily 429 and
+    not taken out by a key-level error. The pooled budget (and so the final
+    window's reserve) must not count a dead free slot's allowance, or paid
+    spending could eat the reserve. With a single slot, or when none is live,
+    the full mapping is returned so single-key behaviour is unchanged."""
+    if len(limits) < 2:
+        return dict(limits)
+    live = {
+        m: n
+        for m, n in limits.items()
+        if not usage.is_exhausted(m, day) and not usage.key_failed(m, day)
+    }
+    return live or dict(limits)
+
+
 def daily_limit(limits: Mapping[str, int]) -> int:
     return sum(limits.values())
 
@@ -78,7 +94,10 @@ def daily_remaining(usage: GeminiUsageFile, limits: Mapping[str, int], day: str)
     """Requests left today across models (a model flagged exhausted by a
     daily 429 counts as zero)."""
     return sum(
-        0 if usage.is_exhausted(m, day) else max(0, limits[m] - usage.used(m, day)) for m in limits
+        0
+        if usage.is_exhausted(m, day) or usage.key_failed(m, day)
+        else max(0, limits[m] - usage.used(m, day))
+        for m in limits
     )
 
 

@@ -32,10 +32,10 @@ from fpl_oracle.ingest.autopilot_budget import daily_remaining
 from fpl_oracle.ingest.classify import RELEVANT_KINDS
 from fpl_oracle.ingest.harvest import (
     DEFAULT_BACKSTOP_HOURS,
-    DEFAULT_GEMINI_DAILY_LIMITS,
     DEFAULT_STATE_DIR,
     WARN_BELOW_WEIGHT_FRACTION,
     atomic_write,
+    default_gemini_limits,
     load_usage,
     quota_day,
 )
@@ -293,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         REGISTRY,
         now=now,
         backstop_hours=DEFAULT_BACKSTOP_HOURS,
-        gemini_left=daily_remaining(usage, DEFAULT_GEMINI_DAILY_LIMITS, quota_day(now)),
+        gemini_left=daily_remaining(usage, default_gemini_limits(), quota_day(now)),
     )
     write_readiness(report, DEFAULT_STATE_DIR)
     print_status(report)

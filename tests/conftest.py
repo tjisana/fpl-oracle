@@ -36,3 +36,6 @@ def _placeholder_api_keys(request: pytest.FixtureRequest, monkeypatch) -> None:
         return
     for name, value in _PLACEHOLDER_KEYS.items():
         monkeypatch.setenv(name, value)
+    # The optional free-tier Gemini key must be absent (empty, so a developer
+    # `.env` cannot re-add it): tests expect the single paid slot by default.
+    monkeypatch.setenv("GEMINI_API_KEY_FREE", "")

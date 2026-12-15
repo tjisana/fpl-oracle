@@ -68,6 +68,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import requests
+from dotenv import load_dotenv
 from pydantic import BaseModel, Field, ValidationError
 from rich.console import Console
 from rich.table import Table
@@ -75,6 +76,8 @@ from youtube_transcript_api import RequestBlocked, YouTubeRequestFailed
 
 from fpl_oracle.ingest.gemini_transcripts import (
     CHUNK_SECONDS,
+    GEMINI_API_KEY_ENV_VAR,
+    GEMINI_FREE_API_KEY_ENV_VAR,
     VideoTooLongError,
     gemini_api_key_present,
     max_video_seconds,
@@ -93,10 +96,47 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_STATE_DIR = Path("data/ingest_state")
 
-# Paid Tier 1 (prepay) since 2026-12-12; the free tier was 20/day and we used 18.
-# Adding a model with its own limit is a change to this mapping only; order
-# is the order models are tried.
-DEFAULT_GEMINI_DAILY_LIMITS: Mapping[str, int] = {"gemini-3.5-flash": 100}
+# A budget "slot" is `<model>` (the paid key, GEMINI_API_KEY) or
+# `<model>@free` (the unbilled project's key, GEMINI_API_KEY_FREE). Google's
+# limits are per project, so each key gets its own counter in the usage file;
+# the plain model name keeps its existing paid-key history. Slots are tried in
+# mapping order, so the free slot comes first: free allowance, then paid.
+FREE_SLOT_SUFFIX = "@free"
+
+# Paid Tier 1 (prepay) since 2026-12-12 (limit 100/day). The free tier is
+# 20/day; we use 18 of it, leaving a margin.
+PAID_SLOT_LIMIT = 100
+FREE_SLOT_LIMIT = 18
+DEFAULT_GEMINI_DAILY_LIMITS: Mapping[str, int] = {"gemini-3.5-flash": PAID_SLOT_LIMIT}
+
+
+def slot_model(slot: str) -> str:
+    """The Gemini model name behind a budget slot."""
+    return slot.removesuffix(FREE_SLOT_SUFFIX)
+
+
+def slot_key_env(slot: str) -> str:
+    """The environment variable holding the API key a slot spends."""
+    return (
+        GEMINI_FREE_API_KEY_ENV_VAR if slot.endswith(FREE_SLOT_SUFFIX) else GEMINI_API_KEY_ENV_VAR
+    )
+
+
+def default_gemini_limits() -> dict[str, int]:
+    """The configured slots, free first: a `<model>@free` slot is added only
+    when GEMINI_API_KEY_FREE is set. The paid slot is kept unless a free key
+    exists WITHOUT a paid one (then there is nothing to pay with)."""
+    load_dotenv()
+    limits: dict[str, int] = {}
+    has_free = bool(os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR))
+    has_paid = bool(os.environ.get(GEMINI_API_KEY_ENV_VAR))
+    for model, paid_limit in DEFAULT_GEMINI_DAILY_LIMITS.items():
+        if has_free:
+            limits[f"{model}{FREE_SLOT_SUFFIX}"] = FREE_SLOT_LIMIT
+        if has_paid or not has_free:
+            limits[model] = paid_limit
+    return limits
+
 
 QUOTA_TZ = ZoneInfo("America/Los_Angeles")
 
@@ -337,9 +377,7 @@ class CreatorTarget(BaseModel):
 
 
 class HarvestConfig(BaseModel):
-    gemini_daily_limits: dict[str, int] = Field(
-        default_factory=lambda: dict(DEFAULT_GEMINI_DAILY_LIMITS)
-    )
+    gemini_daily_limits: dict[str, int] = Field(default_factory=default_gemini_limits)
     backstop_hours: float = DEFAULT_BACKSTOP_HOURS
     state_dir: Path = DEFAULT_STATE_DIR
     transcript_dir: Path = DEFAULT_TRANSCRIPT_DIR
@@ -449,7 +487,8 @@ def default_gemini_reader(
     return read_video_via_gemini(
         video_id,
         duration_seconds,
-        model=model,
+        model=slot_model(model),
+        api_key_env=slot_key_env(model),
         max_attempts=2,
         before_request=before_request,
         retry_delay=retry_delay,
@@ -625,6 +664,17 @@ class _Harvester:
         self.limits = config.gemini_daily_limits
         self.usage = load_usage(config.state_dir)
         self.gemini_available = gemini_available
+        # Slots whose key a key-level error already took out. With several
+        # slots, a dead one is skipped for the rest of the Pacific day (also
+        # across runs: autopilot builds a harvester per video) while the
+        # others carry on; Gemini is off only when every slot is dead. A
+        # single-slot setup keeps the old behaviour (no pre-skip).
+        today = quota_day(now())
+        self.dead_slots: set[str] = (
+            {m for m in self.limits if self.usage.key_failed(m, today)}
+            if len(self.limits) > 1
+            else set()
+        )
 
     # -- persistence ------------------------------------------------------
 
@@ -709,7 +759,7 @@ class _Harvester:
         tried: list[str] = []
         while True:
             model = (
-                choose_model(self.usage, self.limits, day, cost, tried)
+                choose_model(self.usage, self.limits, day, cost, [*tried, *self.dead_slots])
                 if cost is not None
                 else None
             )
@@ -729,6 +779,17 @@ class _Harvester:
             elif outcome == "error":
                 self._use_captions(target, REASON_GEMINI_ERROR)
             return
+
+    def _can_hand_over(self, slot: str, duration_seconds: float | None) -> bool:
+        """True if a LATER slot is alive and has budget for this whole video."""
+        cost = request_cost(duration_seconds)
+        if cost is None:
+            return False
+        slots = list(self.limits)
+        later = {
+            s: self.limits[s] for s in slots[slots.index(slot) + 1 :] if s not in self.dead_slots
+        }
+        return choose_model(self.usage, later, quota_day(self.now()), cost) is not None
 
     def _try_gemini(
         self, target: CreatorTarget, model: str
@@ -784,16 +845,31 @@ class _Harvester:
                 self._save()
                 # Another configured model may still have budget.
                 return "next_model"
+            if (
+                model.endswith(FREE_SLOT_SUFFIX)
+                and not is_key_level_error(e)  # handled (slot marked dead) below
+                and self._can_hand_over(model, target.video.duration_seconds)
+            ):
+                # The free project itself may be the problem (busy 503s,
+                # per-minute limits, a no-billing region error): hand the
+                # video to the next slot now instead of waiting out a backoff
+                # or sending it to captions while paid budget sits unused.
+                self._save()
+                return "next_model"
             if kind is GeminiFailure.OTHER:
                 # Not a capacity problem: waiting will not fix it. Captions now.
                 if is_key_level_error(e):
-                    # Every other video would fail the same way.
-                    self.gemini_available = False
+                    sent_day = sent_days[-1] if sent_days else quota_day(self.now())
+                    self.usage.mark_key_failed(model, sent_day)
+                    self.dead_slots.add(model)
                     vs.last_error = f"{model}: api key unusable: {type(e).__name__}"
-                    self.usage.mark_key_failed(
-                        model, sent_days[-1] if sent_days else quota_day(self.now())
-                    )
                     self._save_usage()
+                    if any(slot not in self.dead_slots for slot in self.limits):
+                        # Another key may still work (free key dead, paid next).
+                        self._save()
+                        return "next_model"
+                    # Every key is dead: every other video would fail the same way.
+                    self.gemini_available = False
                 # Either way this video is not retried on Gemini today (so it
                 # cannot re-trigger a switch-off every run). Day = when SENT.
                 vs.gemini_error_day = sent_days[-1] if sent_days else quota_day(self.now())

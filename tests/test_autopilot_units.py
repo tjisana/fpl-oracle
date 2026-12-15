@@ -652,3 +652,30 @@ class TestPremiereDurationIsNotCached:
         assert ledger.rows["p1"].status == "skipped"
         discover(ledger, roster, client, DEADLINES, D + hrs(1))
         assert (ledger.rows["p1"].status, ledger.rows["p1"].duration_s) == ("new", 1500)
+
+
+class TestLiveLimits:
+    def test_dead_or_exhausted_slots_leave_the_pool(self) -> None:
+        from fpl_oracle.ingest import autopilot_budget as ab
+        from fpl_oracle.ingest.harvest import GeminiUsageFile
+
+        limits = {"m@free": 18, "m": 100}
+        usage = GeminiUsageFile()
+        assert ab.live_limits(usage, limits, "d") == limits
+        usage.mark_key_failed("m@free", "d")
+        assert ab.live_limits(usage, limits, "d") == {"m": 100}
+        assert ab.daily_remaining(usage, limits, "d") == 100
+        usage2 = GeminiUsageFile()
+        usage2.mark_exhausted("m", "d")
+        assert ab.live_limits(usage2, limits, "d") == {"m@free": 18}
+
+    def test_single_slot_or_none_live_keeps_the_full_mapping(self) -> None:
+        from fpl_oracle.ingest import autopilot_budget as ab
+        from fpl_oracle.ingest.harvest import GeminiUsageFile
+
+        usage = GeminiUsageFile()
+        usage.mark_exhausted("m", "d")
+        assert ab.live_limits(usage, {"m": 100}, "d") == {"m": 100}
+        usage.mark_exhausted("m@free", "d")
+        both = {"m@free": 18, "m": 100}
+        assert ab.live_limits(usage, both, "d") == both

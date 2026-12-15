@@ -66,6 +66,9 @@ from fpl_oracle.ingest.transcripts import Transcript, TranscriptSegment
 logger = logging.getLogger(__name__)
 
 GEMINI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
+# Optional second key from a Google project WITHOUT billing: the free tier's
+# daily allowance, tried before the paid key (see `ingest.harvest` slots).
+GEMINI_FREE_API_KEY_ENV_VAR = "GEMINI_API_KEY_FREE"
 
 # Flash tier: this is transcription, not reasoning, and the roster is ~18
 # videos a day. Pinned rather than "latest" so a model swap is a decision
@@ -140,13 +143,11 @@ class _WireTranscript(BaseModel):
     segments: list[_WireSegment]
 
 
-def _client():
+def _client(api_key_env: str = GEMINI_API_KEY_ENV_VAR):
     load_dotenv()
-    api_key = os.environ.get(GEMINI_API_KEY_ENV_VAR)
+    api_key = os.environ.get(api_key_env)
     if not api_key:
-        raise RuntimeError(
-            f"{GEMINI_API_KEY_ENV_VAR} is not set — needed to read YouTube video via Gemini"
-        )
+        raise RuntimeError(f"{api_key_env} is not set — needed to read YouTube video via Gemini")
     from google import genai
     from google.genai import types
 
@@ -298,9 +299,12 @@ class _GateAbortedError(Exception):
 
 
 def gemini_api_key_present() -> bool:
-    """True if a Gemini API key is configured (never reveals the value)."""
+    """True if any Gemini API key (paid or free) is configured (never reveals
+    the value)."""
     load_dotenv()
-    return bool(os.environ.get(GEMINI_API_KEY_ENV_VAR))
+    return bool(
+        os.environ.get(GEMINI_API_KEY_ENV_VAR) or os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR)
+    )
 
 
 def _read_window(
@@ -309,6 +313,7 @@ def _read_window(
     part: tuple[int, int] | None,
     *,
     model: str = MODEL,
+    api_key_env: str = GEMINI_API_KEY_ENV_VAR,
     max_attempts: int | None = None,
     before_request: Callable[[], None] | None = None,
     retry_delay: Callable[[Exception, int], float | None] | None = None,
@@ -354,7 +359,7 @@ def _read_window(
             # fail for configuration reasons (no API key), and the caller
             # promises never to raise — a caller mid-run must get a None it
             # can record and step over. The cause is logged either way.
-            client = _client()
+            client = _client(api_key_env)
             # The gate fires only AFTER the client is built, so a request
             # that can never reach the API (missing key) is never counted
             # against a budget. Its own errors abort the read untouched.
@@ -417,6 +422,7 @@ def read_video_via_gemini(
     duration_seconds: float | None = None,
     *,
     model: str = MODEL,
+    api_key_env: str = GEMINI_API_KEY_ENV_VAR,
     max_attempts: int | None = None,
     before_request: Callable[[], None] | None = None,
     retry_delay: Callable[[Exception, int], float | None] | None = None,
@@ -448,6 +454,7 @@ def read_video_via_gemini(
             window,
             part,
             model=model,
+            api_key_env=api_key_env,
             max_attempts=max_attempts,
             before_request=before_request,
             retry_delay=retry_delay,

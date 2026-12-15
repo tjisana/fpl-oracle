@@ -865,7 +865,7 @@ class TestGeminiNonCapacityErrors:
     ) -> None:
         from fpl_oracle.ingest import gemini_transcripts as gt
 
-        def no_key() -> None:
+        def no_key(api_key_env: str = "") -> None:
             raise RuntimeError("GEMINI_API_KEY is not set")
 
         monkeypatch.setattr(gt, "_client", no_key)
@@ -1038,7 +1038,7 @@ class TestRealSeamEndToEnd:
         from fpl_oracle.ingest import gemini_transcripts as gt
 
         fake = FakeGoogleClient([err429_minute()])  # first request 429s per-minute
-        monkeypatch.setattr(gt, "_client", lambda: fake)
+        monkeypatch.setattr(gt, "_client", lambda *_a: fake)
         monkeypatch.setattr(gt, "max_video_seconds", lambda: 3 * 3600)
         cfg = config.model_copy(update={"gemini_daily_limits": {MODEL: 2, "gemini-other": 5}})
         clock = Clock()
@@ -1423,3 +1423,162 @@ class TestEmptyLimits:
         captions = FakeCaptions()
         run([target("a", 0.9)], cfg, captions=captions)
         assert state_of(cfg).videos["vid-a"].fell_back_reason == "gemini_unavailable"
+
+
+class TestFreeThenPaidSlots:
+    FREE = f"{MODEL}@free"
+
+    def _cfg(self, config: h.HarvestConfig, free: int = 2, paid: int = 10) -> h.HarvestConfig:
+        return config.model_copy(update={"gemini_daily_limits": {self.FREE: free, MODEL: paid}})
+
+    def test_slot_helpers(self) -> None:
+        assert h.slot_model(self.FREE) == MODEL
+        assert h.slot_model(MODEL) == MODEL
+        assert h.slot_key_env(self.FREE) == "GEMINI_API_KEY_FREE"
+        assert h.slot_key_env(MODEL) == "GEMINI_API_KEY"
+
+    def test_default_limits_have_only_the_paid_slot_without_a_free_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(h, "load_dotenv", lambda: None)
+        monkeypatch.setenv("GEMINI_API_KEY", "x")
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "")
+        assert h.default_gemini_limits() == {MODEL: h.PAID_SLOT_LIMIT}
+
+    def test_default_limits_put_the_free_slot_first_when_a_free_key_exists(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(h, "load_dotenv", lambda: None)
+        monkeypatch.setenv("GEMINI_API_KEY", "x")
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "y")
+        limits = h.default_gemini_limits()
+        assert list(limits) == [self.FREE, MODEL]
+        assert limits[self.FREE] == h.FREE_SLOT_LIMIT
+
+    def test_a_free_key_alone_means_no_paid_slot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(h, "load_dotenv", lambda: None)
+        monkeypatch.setenv("GEMINI_API_KEY", "")
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "y")
+        assert list(h.default_gemini_limits()) == [self.FREE]
+
+    def test_default_reader_routes_the_slot_to_its_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: dict[str, object] = {}
+
+        def fake_read(video_id: str, duration: float | None, **kw: object) -> Transcript:
+            seen.update(kw)
+            return _transcript(video_id, "x")
+
+        monkeypatch.setattr(h, "read_video_via_gemini", fake_read)
+        h.default_gemini_reader(
+            "v",
+            60,
+            model=self.FREE,
+            before_request=lambda: None,
+            retry_delay=lambda e, a: None,
+            sleep=lambda s: None,
+        )
+        assert seen["model"] == MODEL
+        assert seen["api_key_env"] == "GEMINI_API_KEY_FREE"
+
+    def test_free_slot_is_spent_first_then_paid(self, config: h.HarvestConfig) -> None:
+        cfg = self._cfg(config, free=1)
+        gemini = FakeGemini()
+        run([target("a", 0.9), target("b", 0.5)], cfg, gemini=gemini)
+        assert gemini.calls == [("vid-a", self.FREE), ("vid-b", MODEL)]
+        assert used(cfg, model=self.FREE) == 1
+        assert used(cfg, model=MODEL) == 1
+
+    def test_free_daily_429_falls_through_to_paid_without_captions(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = self._cfg(config)
+        gemini = FakeGemini({"vid-a": [err429_daily()]})
+        captions = FakeCaptions()
+        run([target("a", 0.9)], cfg, gemini=gemini, captions=captions)
+        assert gemini.calls == [("vid-a", self.FREE), ("vid-a", MODEL)]
+        assert captions.calls == []
+
+    def test_a_dead_free_key_hands_over_to_paid_and_gemini_stays_on(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = self._cfg(config)
+        bad = ApiError(400, "API_KEY_INVALID", "INVALID_ARGUMENT")
+        gemini = FakeGemini({"vid-a": [bad]})
+        captions = FakeCaptions()
+        run([target("a", 0.9), target("b", 0.5)], cfg, gemini=gemini, captions=captions)
+        assert gemini.calls == [
+            ("vid-a", self.FREE),
+            ("vid-a", MODEL),
+            ("vid-b", MODEL),  # the dead free slot is not retried for the next video
+        ]
+        assert captions.calls == []
+        assert h.load_usage(cfg.state_dir).key_failed(self.FREE, h.quota_day(T0))
+
+    def test_a_slot_that_failed_today_is_skipped_by_a_later_run(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = self._cfg(config)
+        usage = h.load_usage(cfg.state_dir)
+        usage.mark_key_failed(self.FREE, h.quota_day(T0))
+        h.save_usage(usage, cfg.state_dir)
+        gemini = FakeGemini()
+        run([target("a", 0.9)], cfg, gemini=gemini)
+        assert gemini.calls == [("vid-a", MODEL)]
+
+    def test_every_key_dead_switches_gemini_off(self, config: h.HarvestConfig) -> None:
+        cfg = self._cfg(config)
+        bad = ApiError(400, "API_KEY_INVALID", "INVALID_ARGUMENT")
+        gemini = FakeGemini({"vid-a": [bad, bad]})
+        captions = FakeCaptions({"vid-a": None, "vid-b": None, "vid-c": None})
+        run(
+            [target("a", 0.9), target("b", 0.5), target("c", 0.3)],
+            cfg,
+            gemini=gemini,
+            captions=captions,
+        )
+        assert gemini.calls == [("vid-a", self.FREE), ("vid-a", MODEL)]
+        assert state_of(cfg).videos["vid-c"].fell_back_reason == "gemini_unavailable"
+
+    @pytest.mark.parametrize(
+        ("error", "failures"),
+        [
+            (err503(), 1),
+            (err429_minute(), 2),  # one retry after the sleep, then it hands over
+            (
+                ApiError(400, "location unsupported without billing", "FAILED_PRECONDITION"),
+                1,
+            ),
+        ],
+    )
+    def test_trouble_on_the_free_key_hands_the_video_to_paid(
+        self, config: h.HarvestConfig, error: Exception, failures: int
+    ) -> None:
+        cfg = self._cfg(config)
+        gemini = FakeGemini({"vid-a": [error] * failures})
+        captions = FakeCaptions()
+        run([target("a", 0.9)], cfg, gemini=gemini, captions=captions)
+        assert gemini.calls == [("vid-a", self.FREE), ("vid-a", MODEL)]
+        assert captions.calls == []
+        assert state_of(cfg).videos["vid-a"].source == f"gemini:{MODEL}"
+
+    def test_trouble_on_the_paid_key_still_backs_off(self, config: h.HarvestConfig) -> None:
+        cfg = config.model_copy(update={"gemini_daily_limits": {MODEL: 10}})
+        gemini = FakeGemini({"vid-a": [err503(), err503()]})
+        run([target("a", 0.9)], cfg, gemini=gemini, captions=FakeCaptions())
+        assert state_of(cfg).videos["vid-a"].retry_after is not None
+
+    def test_free_trouble_with_paid_spent_keeps_the_normal_backoff(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = self._cfg(config)
+        usage = h.load_usage(cfg.state_dir)
+        usage.mark_exhausted(MODEL, h.quota_day(T0))
+        h.save_usage(usage, cfg.state_dir)
+        gemini = FakeGemini({"vid-a": [err503()]})
+        captions = FakeCaptions()
+        run([target("a", 0.9)], cfg, gemini=gemini, captions=captions)
+        assert gemini.calls == [("vid-a", self.FREE)]
+        assert captions.calls == []
+        assert state_of(cfg).videos["vid-a"].retry_after is not None
