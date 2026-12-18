@@ -13,7 +13,7 @@ squad this week — surfaced in a web app, deployed in the cloud.
 ## NOW — GW15 decided (Sat 2026-12-12, deadline 13:30 UTC); paid Gemini is on; clean start for GW16
 
 **Next deadline: GW16, Sat 2026-12-19 11:00 UTC.** Chips left (first set, expire
-after GW19, deadline Fri 2027-01-01 13:30 UK time per the official rules page; Free Hit can't be played in consecutive weeks): Free Hit, Bench Boost. A full
+after GW19, deadline Fri 2027-01-01 18:30 UTC = 13:30 New York; the rules page shows times in the BROWSER's timezone, so its '13:30' was EST, not UK. Free Hit can't be played in consecutive weeks. Fixtures checked 2026-12-18: no blank/double GWs 16-22): Free Hit, Bench Boost. A full
 second set arrives at GW20. Used: 3xc (GW3), wildcard (GW4). No blank or double
 gameweeks scheduled through GW20.
 
