@@ -593,3 +593,13 @@ north star). This is the ordered work list; tick here as things land.
       after GW4: 11 creators 4/4, Pras and Hints 3/4, BlackBox 2/4 (length
       limit), Family 1/4 (now RESERVE). ~72% of roster weight shows up
       reliably; the weights were computed as if all 18 would.
+
+
+## Cloud autopilot BUILT, not yet deployed (2026-12-19)
+S3 state sync + conditional lock + forced free-only Gemini (`ingest/cloud_sync.py`, `cloud_tick.py`),
+laptop tools (`ingest/cloud_state.py`: seed/pull/push/topup/report/export-ledger), Fargate image +
+CDK stack `FplOracleAutopilot` (schedule defaults DISABLED via the `ScheduleState` parameter).
+Each piece was reviewed 3+ times by independent Opus agents. Known minor gaps: `last_tick.json`
+records the tick's own exit code, not the final one (3/5/6 show as healthy in `report`); a
+`topup --dry-run` that merges records the merged ledger as synced; a skipped row with no
+`last_error` is treated as final.

@@ -17,11 +17,13 @@ from fpl_oracle.ingest import cloud_tick
 from fpl_oracle.ingest.cloud_sync import (
     LockHeldError,
     LockPayload,
+    LockUnavailableError,
     ObjectInfo,
     PreconditionFailedError,
     S3Lock,
     S3ObjectStore,
     StoredObject,
+    SyncError,
     pull,
     push,
 )
@@ -372,6 +374,33 @@ class TestLock:
 
 
 class TestCloudTick:
+    def test_last_tick_json_written_before_the_push(self) -> None:
+        import json
+
+        store = FakeStore()
+        run_result = type("R", (), {"outcome": "ran", "requests_this_run": 4, "outcomes": []})()
+        rc = cloud_tick.run(
+            [], store=store, tick_main=lambda a: 0, result_provider=lambda: run_result
+        )
+        assert rc == 0
+        got = json.loads(store.objects["ingest_state/last_tick.json"])
+        assert (got["outcome"], got["exit_code"], got["requests_used"]) == ("ran", 0, 4)
+        assert got["at"].endswith(("Z", "+00:00"))
+
+    def test_last_tick_written_on_a_failed_tick_and_not_on_a_held_lock(self) -> None:
+        store = FakeStore()
+
+        def boom(argv: list[str]) -> int:
+            raise RuntimeError("x")
+
+        with pytest.raises(RuntimeError):
+            cloud_tick.run([], store=store, tick_main=boom)
+        assert b'"outcome": "error"' in store.objects["ingest_state/last_tick.json"]
+        held = FakeStore()
+        S3Lock(held, holder="other").acquire()
+        cloud_tick.run([], store=held, tick_main=lambda a: 0)
+        assert "ingest_state/last_tick.json" not in held.objects
+
     @pytest.fixture(autouse=True)
     def _cwd(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.chdir(tmp_path)
@@ -379,6 +408,150 @@ class TestCloudTick:
         # monkeypatch restore them at teardown so nothing leaks between tests.
         monkeypatch.setenv("FPL_GEMINI_FREE_ONLY", "0")
         monkeypatch.setenv("GEMINI_API_KEY", "placeholder")
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "free-key")
+        monkeypatch.setenv("YOUTUBE_API_KEY", "yt-key")
+
+    @pytest.mark.parametrize("var", ["GEMINI_API_KEY_FREE", "YOUTUBE_API_KEY"])
+    @pytest.mark.parametrize("bad", ["REPLACE_ME", "  REPLACE_ME \n", "", "   "])
+    def test_placeholder_secret_exits_2_before_touching_anything(
+        self,
+        var: str,
+        bad: str,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setenv(var, bad)
+        store = FakeStore()
+        ran: list[int] = []
+        rc = cloud_tick.run([], store=store, tick_main=lambda a: ran.append(1) or 0)
+        assert rc == 2
+        assert ran == [] and store.puts == [] and store.objects == {}
+        err = capsys.readouterr().err
+        assert var in err
+        assert "REPLACE_ME" not in err.replace("placeholder", "")  # no value echoed
+
+    def test_unset_secret_names_the_variable(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.delenv("YOUTUBE_API_KEY")
+        assert cloud_tick.run([], store=FakeStore(), tick_main=lambda a: 0) == 2
+        assert "YOUTUBE_API_KEY" in capsys.readouterr().err
+
+    def test_both_secrets_fine_runs(self) -> None:
+        assert cloud_tick.run([], store=FakeStore(), tick_main=lambda a: 0) == 0
+
+    def test_overrun_aborts_with_exit_4_and_pushes_transcripts_only(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        store = FakeStore()
+        now = [0.0]
+        fired = threading.Event()
+        snapshot: dict[str, Any] = {}
+
+        def exit_fn(code: int) -> None:
+            snapshot["code"] = code
+            snapshot["puts"] = list(store.puts)
+            snapshot["lock_present"] = "locks/autopilot.lock" in store.objects
+            fired.set()
+
+        def hung_tick(argv: list[str]) -> int:
+            Path("data/ingest_state").mkdir(parents=True, exist_ok=True)
+            Path("data/transcripts").mkdir(parents=True, exist_ok=True)
+            Path("data/ingest_state/ledger.json").write_text("LEDGER-OF-A-HUNG-TICK")
+            Path("data/transcripts/v1.json").write_text("T")
+            now[0] = 91 * 60  # the fake clock jumps past the cap
+            assert fired.wait(timeout=10), "watchdog did not fire"
+            return 0
+
+        cloud_tick.run(
+            [],
+            store=store,
+            tick_main=hung_tick,
+            clock=lambda: now[0],
+            exit_fn=exit_fn,
+            watchdog_poll=0.01,
+            heartbeat_interval=60,
+        )
+        assert snapshot["code"] == 4
+        assert snapshot["lock_present"] is False  # released just before exiting
+        assert "transcripts/v1.json" in snapshot["puts"]
+        assert "ingest_state/ledger.json" not in snapshot["puts"]
+        assert "exceeded max runtime, aborting" in capsys.readouterr().err
+
+    def test_run_that_finishes_while_the_watchdog_pushes_is_not_killed(self) -> None:
+        gate = threading.Event()
+        push_started = threading.Event()
+
+        class SlowFirstTranscriptPut(FakeStore):
+            slow = True
+
+            def put(self, key: str, body: bytes, **kw: Any) -> str:
+                if key.startswith("transcripts/") and self.slow:
+                    self.slow = False
+                    push_started.set()
+                    gate.wait(timeout=5)
+                return super().put(key, body, **kw)
+
+        store = SlowFirstTranscriptPut()
+        now = [0.0]
+        exits: list[int] = []
+
+        def tick(argv: list[str]) -> int:
+            Path("data/transcripts").mkdir(parents=True, exist_ok=True)
+            Path("data/transcripts/v1.json").write_text("T")
+            now[0] = 91 * 60  # over the cap...
+            assert push_started.wait(timeout=10)  # ...the watchdog is mid-push...
+            return 0  # ...and the tick finishes right now
+
+        def release_gate_later() -> None:
+            time.sleep(0.6)
+            gate.set()
+
+        threading.Thread(target=release_gate_later, daemon=True).start()
+        rc = cloud_tick.run(
+            [],
+            store=store,
+            tick_main=tick,
+            clock=lambda: now[0],
+            exit_fn=exits.append,
+            watchdog_poll=0.01,
+            abort_push_timeout=0.3,
+            heartbeat_interval=60,
+        )
+        gate.set()
+        assert rc == 0
+        assert exits == []  # a finished run is never os._exit(4)'d
+
+    def test_under_the_cap_never_fires(self) -> None:
+        calls: list[int] = []
+        cloud_tick.run(
+            [],
+            store=FakeStore(),
+            tick_main=lambda a: 0,
+            clock=lambda: 0.0,
+            exit_fn=calls.append,
+            watchdog_poll=0.01,
+        )
+        assert calls == []
+
+    def test_heartbeat_stops_renewing_when_halted(self) -> None:
+        renewals: list[int] = []
+
+        class CountingLock(S3Lock):
+            def renew(self) -> bool:
+                renewals.append(1)
+                return True
+
+        lock = CountingLock(FakeStore())
+        lock.acquire()
+        halt = threading.Event()
+        halt.set()
+        stop = threading.Event()
+        t = threading.Thread(target=cloud_tick._heartbeat, args=(lock, stop, 0.01, halt))
+        t.start()
+        t.join(timeout=2)
+        stop.set()
+        assert renewals == []
 
     def test_order_and_push_after_tick(self, capsys: pytest.CaptureFixture[str]) -> None:
         store = FakeStore()
@@ -688,7 +861,8 @@ class TestCloudTick:
 
         cloud_tick.run([], store=store, tick_main=tick)
         pushed = [k for k in store.puts if not k.startswith("locks/")]
-        assert pushed == ["transcripts/v1.json", "ingest_state/ledger.json"]
+        assert pushed[0] == "transcripts/v1.json"
+        assert set(pushed[1:]) == {"ingest_state/ledger.json", "ingest_state/last_tick.json"}
 
     def test_free_only_end_to_end_never_uses_paid_slot(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -800,3 +974,259 @@ class TestS3ObjectStore:
         stub.add_client_error("get_object", service_error_code="NoSuchKey", http_status_code=404)
         with stub:
             assert store.get("k") is None
+
+
+class TestAccessDeniedAsMissing:
+    def _store(self):
+        import boto3
+        from botocore.stub import Stubber
+
+        client = boto3.client(
+            "s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="y"
+        )
+        return S3ObjectStore("bkt", client=client), Stubber(client)
+
+    @pytest.mark.parametrize(
+        "key", ["ingest_state/ledger.json", "transcripts/v1.json", "locks/autopilot.lock"]
+    )
+    def test_get_access_denied_is_missing_under_allowed_prefixes(self, key: str) -> None:
+        store, stub = self._store()
+        stub.add_client_error("get_object", service_error_code="AccessDenied", http_status_code=403)
+        with stub:
+            assert store.get(key) is None
+
+    def test_get_access_denied_still_raises_elsewhere(self) -> None:
+        from botocore.exceptions import ClientError
+
+        store, stub = self._store()
+        stub.add_client_error("get_object", service_error_code="AccessDenied", http_status_code=403)
+        with stub, pytest.raises(ClientError):
+            store.get("secrets/other.json")
+
+    def test_conditional_put_access_denied_maps_under_allowed_prefix(self) -> None:
+        store, stub = self._store()
+        stub.add_client_error("put_object", service_error_code="AccessDenied", http_status_code=403)
+        with stub, pytest.raises(PreconditionFailedError):
+            store.put("locks/autopilot.lock", b"x", if_match="abc")
+
+    def test_conditional_delete_access_denied_maps_under_allowed_prefix(self) -> None:
+        store, stub = self._store()
+        stub.add_client_error(
+            "delete_object", service_error_code="AccessDenied", http_status_code=403
+        )
+        with stub, pytest.raises(PreconditionFailedError):
+            store.delete("locks/autopilot.lock", if_match="abc")
+
+    def test_unconditional_put_access_denied_still_raises(self) -> None:
+        from botocore.exceptions import ClientError
+
+        store, stub = self._store()
+        stub.add_client_error("put_object", service_error_code="AccessDenied", http_status_code=403)
+        with stub, pytest.raises(ClientError):
+            store.put("ingest_state/x.json", b"x")
+
+    def test_conditional_put_access_denied_raises_elsewhere(self) -> None:
+        from botocore.exceptions import ClientError
+
+        store, stub = self._store()
+        stub.add_client_error("put_object", service_error_code="AccessDenied", http_status_code=403)
+        with stub, pytest.raises(ClientError):
+            store.put("other/x", b"x", if_match="abc")
+
+
+class TestAccessDeniedNeverHidesAPermissionError:
+    def _store(self):
+        import boto3
+        from botocore.stub import Stubber
+
+        client = boto3.client(
+            "s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="y"
+        )
+        return S3ObjectStore("bkt", client=client), Stubber(client)
+
+    def test_if_none_match_403_on_locks_raises_not_precondition(self) -> None:
+        from botocore.exceptions import ClientError
+
+        store, stub = self._store()
+        stub.add_client_error("put_object", service_error_code="AccessDenied", http_status_code=403)
+        with stub, pytest.raises(ClientError):
+            store.put("locks/autopilot.lock", b"x", if_none_match=True)
+
+    def test_if_none_match_412_on_existing_lock_is_precondition(self) -> None:
+        store, stub = self._store()
+        stub.add_client_error(
+            "put_object", service_error_code="PreconditionFailed", http_status_code=412
+        )
+        with stub, pytest.raises(PreconditionFailedError):
+            store.put("locks/autopilot.lock", b"x", if_none_match=True)
+
+    def test_if_match_403_on_locks_is_still_precondition(self) -> None:
+        store, stub = self._store()
+        stub.add_client_error("put_object", service_error_code="AccessDenied", http_status_code=403)
+        with stub, pytest.raises(PreconditionFailedError):
+            store.put("locks/autopilot.lock", b"x", if_match="abc")
+
+
+class DeniedCreateStore(FakeStore):
+    """Variant 1: PutObject on locks/ is denied (the real store raises ClientError)."""
+
+    def put(self, key: str, body: bytes, **kw: Any) -> str:
+        if key.startswith("locks/") and kw.get("if_none_match"):
+            raise PermissionError("AccessDenied (403) on locks/")
+        return super().put(key, body, **kw)
+
+
+class PhantomHeldStore(FakeStore):
+    """create gets 412 ('exists') but the lock reads as missing (GetObject lost)."""
+
+    def put(self, key: str, body: bytes, **kw: Any) -> str:
+        if key.startswith("locks/") and kw.get("if_none_match"):
+            raise PreconditionFailedError(key)
+        return super().put(key, body, **kw)
+
+    def get(self, key: str) -> StoredObject | None:
+        return None if key.startswith("locks/") else super().get(key)
+
+
+class UnreadableLockStore(FakeStore):
+    """Variant 2: PutObject works but GetObject on locks/ reads as missing."""
+
+    def get(self, key: str) -> StoredObject | None:
+        return None if key.startswith("locks/") else super().get(key)
+
+
+class TestLockPermissionVariants:
+    @pytest.fixture(autouse=True)
+    def _env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("FPL_GEMINI_FREE_ONLY", "0")
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "k")
+        monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+
+    def test_denied_create_exits_1_and_never_ticks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ran: list[int] = []
+        rc = cloud_tick.run([], store=DeniedCreateStore(), tick_main=lambda a: ran.append(1) or 0)
+        assert rc == 1 and ran == []
+        assert "NOT a held lock" in capsys.readouterr().err
+
+    def test_create_refused_and_lock_unreadable_exits_1(self) -> None:
+        ran: list[int] = []
+        rc = cloud_tick.run([], store=PhantomHeldStore(), tick_main=lambda a: ran.append(1) or 0)
+        assert rc == 1 and ran == []
+        with pytest.raises(LockUnavailableError):
+            S3Lock(PhantomHeldStore()).acquire()
+
+    def test_unreadable_own_lock_at_release_exits_5_and_is_loud(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        store = UnreadableLockStore()
+        rc = cloud_tick.run([], store=store, tick_main=lambda a: 0)
+        assert rc == cloud_tick.LOCK_UNREADABLE_EXIT == 5
+        assert "cannot read our own lock" in capsys.readouterr().err
+        assert "locks/autopilot.lock" in store.objects  # never deleted
+
+    def test_unreadable_own_lock_does_not_mask_a_failing_tick(self) -> None:
+        assert cloud_tick.run([], store=UnreadableLockStore(), tick_main=lambda a: 7) == 7
+
+    def test_genuine_412_with_a_live_lock_still_exits_0_held(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        store = FakeStore()
+        S3Lock(store, holder="other").acquire()
+        ran: list[int] = []
+        rc = cloud_tick.run([], store=store, tick_main=lambda a: ran.append(1) or 0)
+        assert rc == 0 and ran == []
+        assert "lock held" in capsys.readouterr().out
+
+
+class TestPullRefusesUnreadableListedObjects:
+    def test_pull_raises_when_a_listed_object_cannot_be_read(self, tmp_path: Path) -> None:
+        class NoGet(FakeStore):
+            def get(self, key: str) -> StoredObject | None:
+                return None if key.startswith("ingest_state/") else super().get(key)
+
+        store = NoGet()
+        store.objects["ingest_state/ledger.json"] = b"{}"
+        with pytest.raises(SyncError, match="ledger.json"):
+            pull(store, "ingest_state/", tmp_path / "d")
+        assert not (tmp_path / "d" / "ledger.json").exists()
+
+    def test_cloud_tick_does_not_run_on_an_empty_ledger(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "k")
+        monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+
+        class NoGet(FakeStore):
+            def get(self, key: str) -> StoredObject | None:
+                return None if key.startswith("ingest_state/") else super().get(key)
+
+        store = NoGet()
+        store.objects["ingest_state/ledger.json"] = b"{}"
+        ran: list[int] = []
+        with pytest.raises(SyncError):
+            cloud_tick.run([], store=store, tick_main=lambda a: ran.append(1) or 0)
+        assert ran == []
+        assert "ingest_state/ledger.json" not in store.puts  # nothing pushed over the real one
+
+
+class TestEveryScanFailedExit:
+    @pytest.fixture(autouse=True)
+    def _env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("FPL_GEMINI_FREE_ONLY", "0")
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "k")
+        monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+
+    @staticmethod
+    def _result(outcome: str, failed: int, scanned: int) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            outcome=outcome,
+            channels_failed=failed,
+            channels_scanned=scanned,
+            requests_this_run=0,
+            outcomes=[],
+        )
+
+    def _run(self, result: Any, tick_rc: int = 0, *, steal_lock: bool = False) -> int:
+        store = FakeStore()
+
+        def tick(argv: list[str]) -> int:
+            if steal_lock:
+                store.objects["locks/autopilot.lock"] = lock_body(
+                    "thief", datetime.now(UTC) + timedelta(hours=1)
+                )
+            return tick_rc
+
+        return cloud_tick.run(
+            [], store=store, tick_main=tick, result_provider=lambda: result, heartbeat_interval=60
+        )
+
+    def test_all_channels_failed_exits_6_with_a_stderr_line(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._run(self._result("ran", 3, 0)) == cloud_tick.SCAN_FAILED_EXIT == 6
+        assert "every channel scan failed" in capsys.readouterr().err
+
+    def test_some_failures_but_some_scanned_exits_0(self) -> None:
+        assert self._run(self._result("ran", 3, 5)) == 0
+
+    def test_not_due_with_zeros_exits_0(self) -> None:
+        assert self._run(self._result("not_due", 0, 0)) == 0
+
+    def test_ran_with_nothing_failed_exits_0(self) -> None:
+        assert self._run(self._result("ran", 0, 0)) == 0
+
+    def test_a_failed_tick_keeps_its_own_code(self) -> None:
+        assert self._run(self._result("ran", 3, 0), tick_rc=7) == 7
+
+    def test_a_lost_lock_keeps_exit_3(self) -> None:
+        assert self._run(self._result("ran", 3, 0), steal_lock=True) == 3
+
+    def test_no_result_exits_0(self) -> None:
+        assert self._run(None) == 0

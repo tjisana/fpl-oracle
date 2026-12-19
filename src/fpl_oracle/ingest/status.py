@@ -28,16 +28,25 @@ from pydantic import BaseModel, Field
 from rich.console import Console
 from rich.table import Table
 
-from fpl_oracle.ingest.autopilot_budget import daily_remaining
+from fpl_oracle.ingest.autopilot_budget import (
+    EST_COST_PER_REQUEST_USD,
+    daily_remaining,
+    is_quota_wait,
+    is_reserve_hold,
+)
 from fpl_oracle.ingest.classify import RELEVANT_KINDS
 from fpl_oracle.ingest.harvest import (
     DEFAULT_BACKSTOP_HOURS,
+    DEFAULT_GEMINI_DAILY_LIMITS,
     DEFAULT_STATE_DIR,
+    PAID_SLOT_LIMIT,
     WARN_BELOW_WEIGHT_FRACTION,
+    GeminiUsageFile,
     atomic_write,
     default_gemini_limits,
     load_usage,
     quota_day,
+    request_cost,
 )
 from fpl_oracle.ingest.ledger import GameweekDeadline, Ledger, LedgerRow, load_ledger
 from fpl_oracle.ingest.run_ingest import eligible_creators
@@ -255,6 +264,125 @@ def print_status(report: ReadinessReport, console: Console | None = None) -> Non
         console.print(f"Missing: {', '.join(report.missing)}")
 
 
+# --------------------------------------------------------------------------
+# Waiting for paid: what a laptop top-up would have to harvest
+# --------------------------------------------------------------------------
+
+WAITING_STATUSES = ("new", "pending", "needs_captions")
+
+
+class WaitingVideo(BaseModel):
+    video_id: str
+    creator_id: str
+    title: str
+    kind: str
+    status: str
+    requests: int  # estimated Gemini requests; 0 = too long for Gemini (captions only)
+    reason: str  # "quota", "reserve", "needs captions", "too long" or "pending"
+    lower_priority: bool = False  # kind `other`: harvested after the relevant kinds
+
+
+class WaitingForPaid(BaseModel):
+    gameweek: int
+    videos: list[WaitingVideo] = Field(default_factory=list)
+    total_requests: int = 0
+    est_cost_usd: float = 0.0
+    cost_per_request_usd: float = EST_COST_PER_REQUEST_USD
+    paid_remaining_today: int = 0
+    fits_in_one_day: bool = True
+
+
+def paid_remaining(usage: GeminiUsageFile, day: str) -> int:
+    """Paid-slot requests left today (the plain `<model>` slots, not `@free`)."""
+    return sum(
+        0
+        if usage.is_exhausted(m, day) or usage.key_failed(m, day)
+        else max(0, PAID_SLOT_LIMIT - usage.used(m, day))
+        for m in DEFAULT_GEMINI_DAILY_LIMITS
+    )
+
+
+def build_waiting_for_paid(
+    gameweek: int,
+    ledger: Ledger,
+    usage: GeminiUsageFile,
+    *,
+    now: datetime,
+    cost_per_request: float = EST_COST_PER_REQUEST_USD,
+) -> WaitingForPaid:
+    """Relevant-kind rows of `gameweek` that are not `ok` and not `skipped`
+    (status new / pending / needs_captions), with the Gemini requests a paid
+    harvest would need (`request_cost`: one per 30 min window, minimum 1)."""
+    videos: list[WaitingVideo] = []
+    for r in sorted(ledger.for_gameweek(gameweek), key=lambda r: (r.creator_id, r.published_at)):
+        if (r.kind not in RELEVANT_KINDS and r.kind != "other") or r.status not in WAITING_STATUSES:
+            continue
+        cost = request_cost(r.duration_s)
+        if cost is None:
+            reason = "too long"
+        elif is_reserve_hold(r):
+            reason = "reserve"
+        elif is_quota_wait(r):
+            reason = "quota"
+        elif r.status == "needs_captions":
+            reason = "needs captions"
+        else:
+            reason = "pending"
+        videos.append(
+            WaitingVideo(
+                video_id=r.video_id,
+                creator_id=r.creator_id,
+                title=r.title,
+                kind=r.kind,
+                status=r.status,
+                requests=cost or 0,
+                reason=reason,
+                lower_priority=r.kind == "other",
+            )
+        )
+    total = sum(v.requests for v in videos)
+    left = paid_remaining(usage, quota_day(now))
+    return WaitingForPaid(
+        gameweek=gameweek,
+        videos=videos,
+        total_requests=total,
+        est_cost_usd=total * cost_per_request,
+        cost_per_request_usd=cost_per_request,
+        paid_remaining_today=left,
+        fits_in_one_day=total <= left,
+    )
+
+
+def print_waiting_for_paid(waiting: WaitingForPaid, console: Console | None = None) -> None:
+    console = console or Console()
+    if not waiting.videos:
+        console.print(f"GW{waiting.gameweek}: nothing waiting for a paid harvest.")
+        return
+    table = Table(title=f"GW{waiting.gameweek} waiting for paid")
+    for col in ("Creator", "Kind", "Status", "Why", "Requests", "Title"):
+        table.add_column(col)
+    for v in waiting.videos:
+        table.add_row(
+            v.creator_id,
+            f"{v.kind} (lower priority)" if v.lower_priority else v.kind,
+            v.status,
+            v.reason,
+            str(v.requests) if v.requests else "-",
+            v.title,
+        )
+    console.print(table)
+    console.print(
+        f"{len(waiting.videos)} video(s), ~{waiting.total_requests} Gemini request(s), "
+        f"estimated cost ${waiting.est_cost_usd:.2f} at ${waiting.cost_per_request_usd:.2f}/request "
+        f"(UNCALIBRATED: set from a real paid run (spend / requests))."
+    )
+    fits = "fits in one day" if waiting.fits_in_one_day else "does NOT fit in one day"
+    console.print(
+        f"Paid requests left today: {waiting.paid_remaining_today} of {PAID_SLOT_LIMIT}; "
+        f"the waiting set {fits}."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -297,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     write_readiness(report, DEFAULT_STATE_DIR)
     print_status(report)
+    print_waiting_for_paid(
+        build_waiting_for_paid(gameweek, load_ledger(DEFAULT_STATE_DIR), usage, now=now)
+    )
     return 0
 
 

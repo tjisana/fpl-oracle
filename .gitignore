@@ -27,3 +27,6 @@ __pycache__/
 .impeccable/mocks/
 .impeccable/review/
 .impeccable/build/
+
+# CDK lookup cache: account, VPC and subnet ids; never commit
+infra/cdk.context.json

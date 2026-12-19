@@ -204,3 +204,57 @@ class TestOutputs:
     def test_from_s3_is_not_implemented_yet(self) -> None:
         with pytest.raises(NotImplementedError, match="M2"):
             st.main(["--from-s3"])
+
+
+class TestWaitingForPaid:
+    def _usage(self, paid_used: int = 0) -> st.GeminiUsageFile:
+        usage = st.GeminiUsageFile()
+        for _ in range(paid_used):
+            usage.add_request("gemini-3.5-flash", st.quota_day(NOW))
+        return usage
+
+    def test_counts_estimate_and_fits(self) -> None:
+        ledger = ledger_of(
+            row("a", "c1", "selection", status="pending", duration=900),  # 1
+            row("b", "c1", "plan", status="new", duration=3700),  # ceil(3700/1800)=3
+            row("c", "c2", "final", status="needs_captions", duration=60),  # 1 (min)
+            row("d", "c2", "selection", status="ok"),  # done: excluded
+            row("e", "c2", "selection", status="skipped"),  # short: excluded
+            row("f", "c3", "review", status="pending"),  # not relevant: excluded
+            row("g", "c3", "other", status="pending"),  # other: included, lower priority
+        )
+        w = st.build_waiting_for_paid(12, ledger, self._usage(10), now=NOW)
+        assert {v.video_id for v in w.videos} == {"a", "b", "c", "g"}
+        assert {v.video_id for v in w.videos if v.lower_priority} == {"g"}
+        assert w.total_requests == 6
+        assert w.est_cost_usd == pytest.approx(6 * 0.05)
+        assert w.paid_remaining_today == 90
+        assert w.fits_in_one_day
+
+    def test_does_not_fit_when_paid_day_is_nearly_used(self) -> None:
+        ledger = ledger_of(row("a", "c1", "plan", status="pending", duration=3700))
+        w = st.build_waiting_for_paid(12, ledger, self._usage(98), now=NOW)
+        assert w.paid_remaining_today == 2
+        assert w.total_requests == 3
+        assert not w.fits_in_one_day
+
+    def test_quota_wait_reason_and_printing(self) -> None:
+        r = row("a", "c1", "selection", status="pending")
+        r.last_error = "free quota exhausted"
+        w = st.build_waiting_for_paid(12, ledger_of(r), self._usage(), now=NOW)
+        assert w.videos[0].reason == "quota"
+        buf = io.StringIO()
+        st.print_waiting_for_paid(w, Console(file=buf, width=200))
+        text = buf.getvalue()
+        assert "UNCALIBRATED" in text
+        assert "fits in one day" in text
+
+    def test_reserve_hold_is_its_own_reason(self) -> None:
+        r = row("a", "c1", "plan", status="pending")
+        r.last_error = "held for the final-window reserve"
+        w = st.build_waiting_for_paid(12, ledger_of(r), self._usage(), now=NOW)
+        assert w.videos[0].reason == "reserve"
+
+    def test_empty(self) -> None:
+        w = st.build_waiting_for_paid(12, ledger_of(), self._usage(), now=NOW)
+        assert w.total_requests == 0 and w.fits_in_one_day

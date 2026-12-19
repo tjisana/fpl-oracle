@@ -8,6 +8,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from rich.console import Console
 from youtube_transcript_api import IpBlocked
 
@@ -231,6 +232,15 @@ class TestReserveInTick:
         rows = load_ledger(tmp_path / "state").rows
         assert rows["p6"].status == "new" and rows["p7"].status == "new"
         assert rows["sel"].status == "ok"
+
+    def test_reserve_blocked_rows_get_the_reserve_label_not_quota(self, tmp_path: Path) -> None:
+        self._plans(tmp_path, PROTECTED_NOW)
+        rows = load_ledger(tmp_path / "state").rows
+        assert rows["p6"].last_error == "held for the final-window reserve"
+        assert rows["p7"].last_error == "held for the final-window reserve"
+        from fpl_oracle.ingest.autopilot_budget import is_quota_wait, is_reserve_hold
+
+        assert is_reserve_hold(rows["p6"]) and not is_quota_wait(rows["p6"])
 
     def test_unprotected_day_spends_freely(self, tmp_path: Path) -> None:
         res, gemini = self._plans(tmp_path, OPEN_NOW)
@@ -731,3 +741,34 @@ class TestNowFlag:
         with pytest.raises(SystemExit) as exc:
             main(["tick", "--now", "2030-01-01T00:00:00"])
         assert exc.value.code == 2
+
+
+class TestQuotaWaitLabel:
+    def test_budget_exhausted_rows_stay_pending_and_are_labelled(self, tmp_path: Path) -> None:
+        registry, uploads = simple_world(3)
+        gemini = FakeGemini()
+        # limit 2: two videos fit, the third cannot be afforded today
+        res = run_tick(
+            tmp_path, D - hrs(90), uploads, registry, gemini=gemini, limit=2,
+            captions_enabled=False,
+        )  # fmt: skip
+        assert res.requests_this_run == 2
+        rows = load_ledger(tmp_path / "state").rows
+        waiting = [r for r in rows.values() if r.status != "ok"]
+        assert len(waiting) == 1
+        assert waiting[0].status in {"new", "pending"}  # NOT needs_captions
+        assert waiting[0].last_error in {"free quota exhausted", "daily Gemini budget used up"}
+        from fpl_oracle.ingest.autopilot_budget import is_quota_wait
+
+        assert is_quota_wait(waiting[0])
+
+    def test_free_only_uses_the_free_wording(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FPL_GEMINI_FREE_ONLY", "1")
+        registry, uploads = simple_world(2)
+        run_tick(
+            tmp_path, D - hrs(90), uploads, registry, limit=1, captions_enabled=False
+        )  # fmt: skip
+        rows = load_ledger(tmp_path / "state").rows
+        assert [r.last_error for r in rows.values() if r.status != "ok"] == ["free quota exhausted"]

@@ -167,6 +167,56 @@ exception (the TTL clears the lock anyway). S3 answers 404, not 412, for a
 conditional write/delete on a missing key (our bucket is versioned); the store
 maps that to a precondition failure too.
 
+Max runtime cap: `cloud_tick` has a watchdog thread with a wall-clock cap
+(`MAX_RUNTIME`, 90 min; injectable clock, poll and exit function for tests). The
+heartbeat would otherwise renew the lock for as long as the process lives, so a
+hung tick would silently block every later run. When the cap is exceeded the
+watchdog stops lock renewal (the TTL then frees the lock), prints
+`cloud_tick: exceeded max runtime, aborting` to stderr, makes a bounded
+(60 s) best-effort push of `transcripts/` ONLY (never the ledger of a hung
+tick), and ends the process with `os._exit(4)` (the main thread may be hung, so
+an exception cannot be relied on). Exit code 4 makes ECS report a failed
+container, which fires the existing alert. `cloud_state topup` has NO cap: it
+is interactive (Ctrl-C works), keeps its heartbeat, and must never `os._exit`.
+
+Placeholder-secret guard: `cloud_tick.run` checks `GEMINI_API_KEY_FREE` and
+`YOUTUBE_API_KEY` first. If either is empty or (whitespace-stripped) equals
+`REPLACE_ME` it prints which variable(s) (never a value) and exits 2, before
+taking the lock or touching S3, Gemini or YouTube. Laptop commands are
+unaffected.
+
+Lock failure modes (exit codes): 0 = lock genuinely held by a live holder (skip);
+1 = the lock cannot be taken for any other reason (`PutObject` denied on
+`locks/`, or the create is refused while the lock reads as missing even after one
+retry: `LockUnavailableError`), so the alert fires instead of looking like "held";
+3 = lock lost during the tick; 4 = max-runtime abort; 6 = every channel scan
+failed (a tick that ran with `channels_failed` > 0 and `channels_scanned` == 0: a
+revoked or over-quota YouTube key; only when the tick itself returned 0 and the
+lock was not lost); 5 = the tick succeeded but
+we could not read our own lock back at release (GetObject lost), which prints a
+loud stderr line and leaves the lock to expire on its TTL. AccessDenied is mapped
+to a precondition failure ONLY when `If-Match` was sent (never for
+`If-None-Match`; S3 answers 412 for that on an existing key). `pull` raises
+`SyncError` if an object it just listed cannot be read (a lost GetObject must not
+let a tick run on an empty ledger and push it over the real one).
+
+Watchdog details: after its transcripts push the watchdog re-checks whether the
+run already finished (then it does NOT exit 4), and otherwise best-effort
+releases the lock (bounded 5 s) just before `os._exit(4)`.
+
+`last_tick.json` is written by every tick that gets as far as running the tick
+(including `not_due` ones and failed ones, outcome `error`), and by `topup`. It
+is NOT written on: a watchdog abort (exit 4), a lock-held skip, a lock that could
+not be taken, missing secrets or bucket (exit 2), or a failed pull (nothing ran).
+`not_due` ticks rewrite it hourly, so a plain `push` will usually refuse (the
+cloud moved since your pull): use `topup`.
+
+AccessDenied as missing: the task role's `s3:ListBucket` is prefix-conditioned,
+so S3 answers 403 AccessDenied (not 404) for a GET of a missing key. In
+`S3ObjectStore`, `get` returns None for AccessDenied, and a conditional
+put/delete maps it to a precondition failure, ONLY for keys under
+`ingest_state/`, `transcripts/` and `locks/`; any other key still raises.
+
 Free-only guard: the cloud tick FORCES `FPL_GEMINI_FREE_ONLY=1` and also drops
 `GEMINI_API_KEY` from the process environment. The drop alone is NOT a
 guarantee (`load_dotenv()` re-adds the variable if a `.env` exists), so the
@@ -179,6 +229,75 @@ The M2 Docker image must exclude `.env` via `.dockerignore` (secrets come from
 Secrets Manager, never the image). Until M3 the cloud is the only writer of
 this state; the laptop must not run `tick` against the same data without
 pulling first.
+
+## Daily check from the laptop
+
+The cloud tick writes to S3; the laptop reads it with
+`fpl_oracle.ingest.cloud_state` (bucket from `--bucket NAME` or the
+`DATA_BUCKET` env var; there is no built-in default; the current bucket is
+`fploracle-databuckete3889a50-hsrmyb8oasf0`).
+
+```
+export DATA_BUCKET=fploracle-databuckete3889a50-hsrmyb8oasf0
+uv run python -m fpl_oracle.ingest.cloud_state seed --dry-run   # once: preview
+uv run python -m fpl_oracle.ingest.cloud_state seed             # once: refuses a non-empty bucket
+uv run python -m fpl_oracle.ingest.cloud_state report           # daily: discovered / ok / waiting, free quota, last tick
+uv run python -m fpl_oracle.ingest.cloud_state pull             # bring cloud state local
+uv run python -m fpl_oracle.ingest.status                       # readiness + "Waiting for paid" with the credit estimate
+uv run python -m fpl_oracle.ingest.cloud_state topup --dry-run  # paid top-up preview (pull + plan, no spend, no push)
+uv run python -m fpl_oracle.ingest.cloud_state topup            # THE paid top-up: lock, pull, laptop tick, push, release
+uv run python -m fpl_oracle.ingest.cloud_state export-ledger --csv data/ledger_export.csv
+```
+
+`topup` is the documented paid top-up workflow. It takes the S3 lock FIRST and
+holds it (heartbeat-renewed, like the cloud tick) for the whole run, so a cloud
+tick that fires meanwhile sees the lock and exits 0. Then: pull, run
+`autopilot tick --no-captions` in-process on the laptop (the paid key is NOT
+blocked), write `last_tick.json` (outcome `laptop_topup`), push (transcripts
+first), release. If the lock is lost mid-run only transcripts are pushed and the
+exit code is 3. The tick always runs against the next gameweek (the tick CLI has
+no `--gameweek` option).
+
+Local work is never lost: every sync (pull, push, seed) also records the md5 of the
+local `ledger.json` and `gemini_usage.json` in `.cloud_etags.json`. `pull` refuses
+(listing how many rows differ from the cloud) when the local ledger no longer
+matches the recorded md5, i.e. a harvest that was never pushed, unless `--force`.
+`topup` does not refuse: it MERGES instead, but only when there are local-only rows
+or the local ledger md5 changed since the last sync (otherwise it is a plain pull,
+so stale rows cannot resurrect over the cloud's fresher ones). The merge-back of
+the ledger and usage counters runs in a `finally`, so it also happens when a
+later prefix (transcripts/) fails mid-pull. After pulling it keeps, per video id,
+the most advanced row (ok > needs_captions > pending > new; a FINAL `skipped` row
+(kind not harvested) on either side stays skipped, while a short-video skip ranks
+below `new` (discovery un-skips it once the real length is known); ties keep the cloud's row), plus rows present on only
+one side, and usage counters are already max-merged. `topup --force` skips the
+merge and overwrites local rows. (Chosen: merge in `topup`, refuse in plain
+`pull`; there is no separate `--merge` flag.)
+
+`pull` takes the S3 lock briefly (a held lock fails with "retry") and refuses to
+overwrite a local ledger that has rows the cloud lacks. It records the cloud's
+`ingest_state/` etags in `data/ingest_state/.cloud_etags.json` (never synced).
+Plain `push` (manual use) refuses unless the cloud still matches those etags (so
+a cloud tick since your pull blocks it, even when the video ids are identical),
+and refuses if the cloud has ids the laptop lacks. `gemini_usage.json` is never
+copied over: pull and push merge it (max count per slot and day, union of the
+exhausted and key-failed markers) so counters cannot go backwards.
+`last_tick.json` (see "Cloud state sync" for the paths that do NOT write it)
+feeds the report's "Last tick" line; `report` warns when it is more than 3 h old.
+
+`--force` overrides the refusals on `seed`, `pull`, `push`, `topup` (pull step)
+and an existing CSV. CSV cells in free-text columns that start with `=`, `+`,
+`-`, `@`, tab or CR get a leading single quote (formula-injection guard); the
+file is UTF-8 with BOM so Excel shows emoji and pound signs.
+A row the free budget could not afford stays `pending`/`new` with
+`last_error` "free quota exhausted" (paid-capable runs write "daily Gemini
+budget used up"); a row blocked only by the final-window reserve (budget
+remains) reads "held for the final-window reserve"; `needs_captions` is only
+for videos too long for Gemini.
+`status` lists the relevant-kind rows (and `other`, marked lower priority) still waiting (not ok, not skipped),
+their estimated requests (`ceil(duration/1800)`, minimum 1), the total, a cost at
+`EST_COST_PER_REQUEST_USD` (0.05, UNCALIBRATED: set it from a real paid run as
+spend / requests), and whether the set fits in the paid 100/day.
 
 ## Milestones
 

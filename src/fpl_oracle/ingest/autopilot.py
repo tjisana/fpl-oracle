@@ -42,6 +42,10 @@ from rich.console import Console
 from rich.table import Table
 
 from fpl_oracle.ingest.autopilot_budget import (
+    ALL_WAIT_LABELS,
+    QUOTA_WAIT_FREE,
+    QUOTA_WAIT_PAID,
+    QUOTA_WAIT_RESERVE,
     BudgetPolicy,
     PlannedSpend,
     daily_cap,
@@ -58,7 +62,7 @@ from fpl_oracle.ingest.autopilot_budget import (
 from fpl_oracle.ingest.cadence import is_due, next_gameweek
 from fpl_oracle.ingest.classify import Classifier, is_skipped_kind
 from fpl_oracle.ingest.discovery import UploadsClient, YouTubeUploadsClient, discover
-from fpl_oracle.ingest.gemini_transcripts import gemini_api_key_present
+from fpl_oracle.ingest.gemini_transcripts import free_only_enabled, gemini_api_key_present
 from fpl_oracle.ingest.harvest import (
     REASON_BUDGET,
     REASON_TOO_LONG,
@@ -121,6 +125,7 @@ class TickResult(BaseModel):
     weight_covered_fraction: float | None = None
     new_videos: int = 0
     channels_failed: int = 0
+    channels_scanned: int = 0
     requests_this_run: int = 0
     outcomes: list[VideoOutcome] = Field(default_factory=list)
     planned: list[PlannedSpend] = Field(default_factory=list)
@@ -271,6 +276,7 @@ def _tick_body(
             ledger.last_scan_at = now
         result.new_videos = found.new_videos
         result.channels_failed = found.channels_failed
+        result.channels_scanned = found.channels_scanned
         result.errors = list(found.errors)
 
     gw_rows = ledger.for_gameweek(gameweek)
@@ -304,6 +310,7 @@ def _tick_body(
         gemini_usable = False  # a key-level error already hit today: do not burn a request
     captions_blocked = False
     caption_calls = 0
+    labelled = False  # a row got a quota-wait label this tick (needs a save)
     total_before = usage_total(load_usage(hconf.state_dir))
     for row in ordered:
         now = clock()
@@ -326,6 +333,16 @@ def _tick_body(
             # Held back by the reserve rule (or an unknown duration). Only the
             # deadline backstop overrides it, and only through captions.
             if not (captions_enabled and in_backstop(deadline, now, hconf.backstop_hours)):
+                if row.duration_s is not None and (
+                    row.last_error is None or row.last_error in ALL_WAIT_LABELS
+                ):
+                    # Label why it waits; the row stays new/pending (not needs_captions).
+                    if cost is not None and used + cost <= limit:
+                        reason = QUOTA_WAIT_RESERVE  # only the final-window reserve blocks it
+                    else:
+                        reason = QUOTA_WAIT_FREE if free_only_enabled() else QUOTA_WAIT_PAID
+                    labelled = labelled or row.last_error != reason
+                    row.last_error = reason
                 continue
             use_gemini = False
             off_reason = REASON_BUDGET
@@ -359,6 +376,8 @@ def _tick_body(
             break  # nothing else can be done without Gemini or captions
 
     if not scan_due and not result.outcomes:
+        if labelled:
+            save_ledger(ledger, hconf.state_dir)
         return TickResult(outcome="not_due", gameweek=gameweek, hours_to_deadline=hours_to)
     after = load_usage(hconf.state_dir)
     result.requests_this_run = max(0, usage_total(after) - total_before)
@@ -488,6 +507,11 @@ def parse_now(raw: str) -> datetime:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+# The TickResult of the most recent `main` call (read by cloud_tick / cloud_state
+# to write last_tick.json, since `main` only returns an exit code).
+LAST_RESULT: TickResult | None = None
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -528,6 +552,8 @@ def main(argv: list[str] | None = None) -> int:
         captions_enabled=not args.no_captions,
         dry_run=args.dry_run,
     )
+    global LAST_RESULT
+    LAST_RESULT = result
     print_tick(result)
     return 0
 

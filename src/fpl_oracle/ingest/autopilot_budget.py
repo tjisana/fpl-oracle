@@ -29,6 +29,35 @@ from fpl_oracle.ingest.ledger import LedgerRow
 DEFAULT_FINAL_WINDOW_HOURS = 36.0
 DEFAULT_RESERVE_REQUESTS = 10
 
+# UNCALIBRATED: a guess for the paid top-up estimate in `status`. Set it from a
+# real paid run (money spent / requests made).
+EST_COST_PER_REQUEST_USD = 0.05
+
+# `last_error` text on a row the tick could not afford today (the row stays
+# `pending`/`new`; it is NOT `needs_captions`). The status/report tools key on
+# these to tell "waiting for quota" from "needs captions".
+QUOTA_WAIT_FREE = "free quota exhausted"
+QUOTA_WAIT_PAID = "daily Gemini budget used up"
+QUOTA_WAIT_REASONS = frozenset({QUOTA_WAIT_FREE, QUOTA_WAIT_PAID})
+# Held back only by the final-window reserve (budget remains, but it is saved
+# for final/selection videos). Not "quota exhausted".
+QUOTA_WAIT_RESERVE = "held for the final-window reserve"
+ALL_WAIT_LABELS = QUOTA_WAIT_REASONS | {QUOTA_WAIT_RESERVE}
+# Substring the harvester writes when Gemini's daily 429 ended the day's budget.
+_DAILY_LIMIT_MARK = "gemini_daily_limit"
+
+
+def is_quota_wait(row: LedgerRow) -> bool:
+    """True when an unharvested row is waiting for Gemini quota (as opposed to
+    needing captions or hitting some other error)."""
+    err = row.last_error or ""
+    return err in QUOTA_WAIT_REASONS or _DAILY_LIMIT_MARK in err
+
+
+def is_reserve_hold(row: LedgerRow) -> bool:
+    """True when a row waits only because of the final-window reserve."""
+    return row.last_error == QUOTA_WAIT_RESERVE
+
 
 class BudgetPolicy(BaseModel):
     final_window_hours: float = DEFAULT_FINAL_WINDOW_HOURS

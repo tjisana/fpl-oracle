@@ -17,6 +17,7 @@ import hashlib
 import logging
 import os
 import re
+import sys
 import tempfile
 import threading
 import uuid
@@ -36,7 +37,8 @@ if TYPE_CHECKING:
 
 DEFAULT_LOCK_KEY = "locks/autopilot.lock"
 DEFAULT_LOCK_TTL = timedelta(hours=2)
-DEFAULT_EXCLUDE: tuple[str, ...] = ("harvest.lock", "*.tmp")
+ETAGS_FILE = ".cloud_etags.json"  # laptop-only record of remote etags at the last pull
+DEFAULT_EXCLUDE: tuple[str, ...] = ("harvest.lock", "*.tmp", ETAGS_FILE)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +57,16 @@ class PreconditionFailedError(RuntimeError):
 
 class LockHeldError(RuntimeError):
     """Another live holder owns the lock."""
+
+
+class LockUnavailableError(RuntimeError):
+    """The lock cannot be taken and no live holder is visible (a create that keeps
+    failing while the key reads as missing): a permission or store problem, NOT
+    "someone else is running". Must not be treated like LockHeldError."""
+
+
+class SyncError(RuntimeError):
+    """The object store did not return an object it had just listed."""
 
 
 @dataclass(frozen=True)
@@ -96,6 +108,25 @@ class ObjectStore(Protocol):
         ...
 
 
+# Keys the task role may touch. Its s3:ListBucket grant is prefix-conditioned, so
+# for a key that does NOT exist under one of these prefixes S3 answers 403
+# AccessDenied (it only reveals "missing" to a caller allowed to list). Under
+# these prefixes AccessDenied therefore means "missing"; anywhere else it is a
+# real permission error and must still raise.
+_ACCESS_DENIED_AS_MISSING_PREFIXES = ("ingest_state/", "transcripts/", "locks/")
+
+
+def _is_access_denied(e: Any) -> bool:
+    resp = getattr(e, "response", {}) or {}
+    code = resp.get("Error", {}).get("Code")
+    status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code == "AccessDenied" or status == 403
+
+
+def _denied_means_missing(key: str) -> bool:
+    return key.startswith(_ACCESS_DENIED_AS_MISSING_PREFIXES)
+
+
 def _clean_etag(etag: str) -> str:
     return etag.strip('"')
 
@@ -130,6 +161,10 @@ class S3ObjectStore:
             resp = self._client.get_object(Bucket=self._bucket, Key=key)
         except self._client.exceptions.NoSuchKey:
             return None
+        except self._client.exceptions.ClientError as e:
+            if _is_access_denied(e) and _denied_means_missing(key):
+                return None
+            raise
         return StoredObject(body=resp["Body"].read(), etag=_clean_etag(resp["ETag"]))
 
     def put(
@@ -148,7 +183,12 @@ class S3ObjectStore:
         try:
             resp = self._client.put_object(**kwargs)
         except self._client.exceptions.ClientError as e:
-            self._raise_if_precondition(key, e, conditional=if_none_match or if_match is not None)
+            self._raise_if_precondition(
+                key,
+                e,
+                conditional=if_none_match or if_match is not None,
+                sent_if_match=if_match is not None,
+            )
             raise
         return _clean_etag(resp["ETag"])
 
@@ -159,11 +199,15 @@ class S3ObjectStore:
         try:
             self._client.delete_object(**kwargs)
         except self._client.exceptions.ClientError as e:
-            self._raise_if_precondition(key, e, conditional=if_match is not None)
+            self._raise_if_precondition(
+                key, e, conditional=if_match is not None, sent_if_match=if_match is not None
+            )
             raise
 
     @staticmethod
-    def _raise_if_precondition(key: str, e: Any, *, conditional: bool) -> None:
+    def _raise_if_precondition(
+        key: str, e: Any, *, conditional: bool, sent_if_match: bool = False
+    ) -> None:
         """Map "the condition did not hold" to PreconditionFailedError. S3 answers
         412 (or 409 on a concurrent write); for an If-Match write/delete on a
         missing key, or one whose current version is a delete marker, it answers
@@ -174,6 +218,12 @@ class S3ObjectStore:
         if code in {"PreconditionFailed", "ConditionalRequestConflict"} or status in {409, 412}:
             raise PreconditionFailedError(key) from e
         if conditional and (code in {"NoSuchKey", "NotFound"} or status == 404):
+            raise PreconditionFailedError(key) from e
+        # AccessDenied means "the key is missing" ONLY for an If-Match request (see
+        # _ACCESS_DENIED_AS_MISSING_PREFIXES). It is never mapped for If-None-Match:
+        # S3 answers 412 for that on an existing key, so a 403 there is a real
+        # permission error and must surface instead of looking like "lock held".
+        if sent_if_match and _is_access_denied(e) and _denied_means_missing(key):
             raise PreconditionFailedError(key) from e
 
 
@@ -252,8 +302,12 @@ def pull(
             counts.skipped += 1
             continue
         obj = store.get(info.key)
-        if obj is None:  # deleted between list and get
-            continue
+        if obj is None:
+            # Listed a moment ago but unreadable: a role that lost GetObject (S3 then
+            # answers 403, which `get` maps to None). Skipping would let a tick run
+            # on an empty ledger and push it over the real one. A listed-then-deleted
+            # race is negligible, so surface it.
+            raise SyncError(f"{info.key} was listed but could not be read (GetObject denied?)")
         _atomic_write_bytes(dest, obj.body)
         counts.transferred += 1
     return counts
@@ -309,6 +363,43 @@ def push_all(
 
 
 # --------------------------------------------------------------------------
+# last_tick.json
+# --------------------------------------------------------------------------
+
+LAST_TICK_FILE = "last_tick.json"
+
+
+class LastTick(BaseModel):
+    """What the most recent tick (cloud or laptop top-up) did, for the daily report."""
+
+    at: AwareDatetime
+    outcome: str
+    exit_code: int
+    requests_used: int = 0
+    rows_harvested: int = 0
+
+
+def write_last_tick(
+    outcome: str,
+    exit_code: int,
+    *,
+    requests_used: int = 0,
+    rows_harvested: int = 0,
+    state_dir: Path = DEFAULT_STATE_DIR,
+    now: datetime | None = None,
+) -> LastTick:
+    rec = LastTick(
+        at=now or datetime.now(UTC),
+        outcome=outcome,
+        exit_code=exit_code,
+        requests_used=requests_used,
+        rows_harvested=rows_harvested,
+    )
+    _atomic_write_bytes(state_dir / LAST_TICK_FILE, rec.model_dump_json(indent=2).encode())
+    return rec
+
+
+# --------------------------------------------------------------------------
 # Lock
 # --------------------------------------------------------------------------
 
@@ -344,6 +435,7 @@ class S3Lock:
         self._etag: str | None = None
         self._mutex = threading.Lock()
         self.lost = False
+        self.release_unreadable = False
 
     def _payload(self) -> bytes:
         return (
@@ -368,7 +460,15 @@ class S3Lock:
             try:
                 self._etag = self._store.put(self._key, self._payload(), if_none_match=True)
             except PreconditionFailedError as e:
-                raise LockHeldError(self._key) from e
+                # Still refused. If a live holder is now visible it is a normal
+                # "held"; if the key STILL reads as missing we cannot see the lock
+                # we are being refused by (GetObject lost?): not "held".
+                again = self._store.get(self._key)
+                if again is not None:
+                    raise LockHeldError(self._key) from e
+                raise LockUnavailableError(
+                    f"{self._key}: create refused but the lock cannot be read back"
+                ) from e
             return
         try:
             current = LockPayload.model_validate_json(existing.body)
@@ -421,6 +521,15 @@ class S3Lock:
         with self._mutex:
             existing = self._store.get(self._key)
             if existing is None:
+                if not self.lost and self._etag is not None:
+                    # We hold the lock but cannot read it back: GetObject lost, so
+                    # it can never be deleted and would block runs until the TTL.
+                    self.release_unreadable = True
+                    print(
+                        f"cloud_sync: LOUD: cannot read our own lock {self._key} at release; "
+                        "it was NOT deleted (is GetObject denied?); it will expire on its TTL",
+                        file=sys.stderr,
+                    )
                 return
             try:
                 current = LockPayload.model_validate_json(existing.body)

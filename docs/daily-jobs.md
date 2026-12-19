@@ -198,8 +198,8 @@ Commands (from `infra/`, after `aws login`):
 
 ```sh
 npm test                   # stack assertions (schedule, bucket policy)
-npx cdk diff               # what a deploy would change
-npx cdk deploy             # create/update the stack
+npx cdk diff FplOracle     # what a deploy would change
+npx cdk deploy FplOracle   # create/update the stack
 aws lambda invoke --function-name <SnapshotFunctionName output> /dev/stdout
 ```
 
