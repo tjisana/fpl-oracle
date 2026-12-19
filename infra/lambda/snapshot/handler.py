@@ -88,7 +88,7 @@ def build_snapshot(bootstrap: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 
 def _s3_client() -> Any:
-    import boto3  # ty: ignore[unresolved-import]  # Lambda runtime ships it; lazy so tests need no boto3
+    import boto3  # Lambda runtime ships it; lazy so tests need no boto3
 
     return boto3.client("s3")
 

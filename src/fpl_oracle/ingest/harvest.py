@@ -79,6 +79,7 @@ from fpl_oracle.ingest.gemini_transcripts import (
     GEMINI_API_KEY_ENV_VAR,
     GEMINI_FREE_API_KEY_ENV_VAR,
     VideoTooLongError,
+    free_only_enabled,
     gemini_api_key_present,
     max_video_seconds,
     read_video_via_gemini,
@@ -116,7 +117,10 @@ def slot_model(slot: str) -> str:
 
 
 def slot_key_env(slot: str) -> str:
-    """The environment variable holding the API key a slot spends."""
+    """The environment variable holding the API key a slot spends. In free-only
+    mode a paid slot is refused outright."""
+    if free_only_enabled() and not slot.endswith(FREE_SLOT_SUFFIX):
+        raise ValueError(f"paid slot {slot!r} is not allowed when free-only is set")
     return (
         GEMINI_FREE_API_KEY_ENV_VAR if slot.endswith(FREE_SLOT_SUFFIX) else GEMINI_API_KEY_ENV_VAR
     )
@@ -125,9 +129,16 @@ def slot_key_env(slot: str) -> str:
 def default_gemini_limits() -> dict[str, int]:
     """The configured slots, free first: a `<model>@free` slot is added only
     when GEMINI_API_KEY_FREE is set. The paid slot is kept unless a free key
-    exists WITHOUT a paid one (then there is nothing to pay with)."""
+    exists WITHOUT a paid one (then there is nothing to pay with).
+
+    With FPL_GEMINI_FREE_ONLY set, only the free slots are returned (an empty
+    mapping when no free key exists: Gemini is simply unavailable)."""
     load_dotenv()
     limits: dict[str, int] = {}
+    if free_only_enabled():
+        if os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR):
+            return {f"{m}{FREE_SLOT_SUFFIX}": FREE_SLOT_LIMIT for m in DEFAULT_GEMINI_DAILY_LIMITS}
+        return limits
     has_free = bool(os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR))
     has_paid = bool(os.environ.get(GEMINI_API_KEY_ENV_VAR))
     for model, paid_limit in DEFAULT_GEMINI_DAILY_LIMITS.items():

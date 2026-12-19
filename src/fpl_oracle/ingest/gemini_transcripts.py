@@ -145,6 +145,10 @@ class _WireTranscript(BaseModel):
 
 def _client(api_key_env: str = GEMINI_API_KEY_ENV_VAR):
     load_dotenv()
+    # Free-only must survive a `.env` that load_dotenv() just re-added: the paid
+    # variable is never read in this mode, whatever the environment holds.
+    if api_key_env == GEMINI_API_KEY_ENV_VAR and free_only_enabled():
+        raise RuntimeError(f"{FREE_ONLY_ENV_VAR} is set: refusing to use {GEMINI_API_KEY_ENV_VAR}")
     api_key = os.environ.get(api_key_env)
     if not api_key:
         raise RuntimeError(f"{api_key_env} is not set — needed to read YouTube video via Gemini")
@@ -298,10 +302,21 @@ class _GateAbortedError(Exception):
     """Internal: `before_request` raised; unwrapped and re-raised as-is."""
 
 
+FREE_ONLY_ENV_VAR = "FPL_GEMINI_FREE_ONLY"
+
+
+def free_only_enabled() -> bool:
+    """True when FPL_GEMINI_FREE_ONLY is truthy: only the free key may be used
+    (the cloud tick sets this so a paid key can never be spent there)."""
+    return os.environ.get(FREE_ONLY_ENV_VAR, "").strip().lower() in {"1", "true", "yes"}
+
+
 def gemini_api_key_present() -> bool:
-    """True if any Gemini API key (paid or free) is configured (never reveals
-    the value)."""
+    """True if any usable Gemini API key is configured (never reveals the
+    value). In free-only mode only the free key counts."""
     load_dotenv()
+    if free_only_enabled():
+        return bool(os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR))
     return bool(
         os.environ.get(GEMINI_API_KEY_ENV_VAR) or os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR)
     )

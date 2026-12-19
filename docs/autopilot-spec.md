@@ -134,6 +134,52 @@ comparing early-video picks with the same creator's final picks once
 autopilot has weeks of data). The report gets a per-creator freshness table
 so stale data is never presented as fresh.
 
+## Cloud state sync
+
+`python -m fpl_oracle.ingest.cloud_tick` (needs `DATA_BUCKET`) runs one
+`autopilot tick --no-captions` in a stateless container. Order: take the S3
+lock `locks/autopilot.lock` (conditional put, 2 h TTL; an expired or corrupt
+lock is taken over with `If-Match`, retried once if it vanishes mid-takeover;
+a live one means "skip this tick", exit 0), pull `ingest_state/` ->
+`data/ingest_state/` and `transcripts/` -> `data/transcripts/` (keys that would
+resolve outside the local dir are skipped), run the tick with a daemon
+heartbeat thread renewing the lock every TTL/6 (a transient error is logged
+and retried; only a real precondition loss ends it), then push.
+
+Before pushing, ownership is proven conditionally: a `renew()` (If-Match on
+the etag we last wrote; up to 3 attempts on transient errors, which also
+refreshes the TTL for the push). Push runs `transcripts/` FIRST, then
+`ingest_state/`, so a half-finished push never leaves ledger rows marked ok
+without their transcripts; it uploads new or changed files only (a remote etag
+that is not a plain md5 always counts as changed), never deletes remote
+objects, and skips `harvest.lock` and `*.tmp`. Push happens even if the tick
+raised. If the lock was lost, `transcripts/` (additive, keyed by video) is
+still pushed but `ingest_state/` is withheld, a `LOCK LOST` line is printed
+and, when the tick itself succeeded, the exit code is 3. If the tick raised,
+its exception stays primary (exit 1) and the lost-lock line is still printed;
+a failure in the sync step then never replaces it. A renewal whose write was
+applied but whose reply was lost leaves a stale etag; the next renew reads the
+lock back and, if the holder is still us, adopts the stored etag and retries
+once (lost only if the holder differs, the key is gone, or the retry fails).
+The lock is released with a conditional delete (never someone else's); a
+release error is logged and never changes the exit code or hides the tick's
+exception (the TTL clears the lock anyway). S3 answers 404, not 412, for a
+conditional write/delete on a missing key (our bucket is versioned); the store
+maps that to a precondition failure too.
+
+Free-only guard: the cloud tick FORCES `FPL_GEMINI_FREE_ONLY=1` and also drops
+`GEMINI_API_KEY` from the process environment. The drop alone is NOT a
+guarantee (`load_dotenv()` re-adds the variable if a `.env` exists), so the
+real guard is the flag: while it is set the Gemini client refuses to read
+`GEMINI_API_KEY` and `slot_key_env` refuses a paid slot. `default_gemini_limits()`
+returns only the `<model>@free` slot (empty when `GEMINI_API_KEY_FREE` is
+unset, so Gemini is unavailable and videos stay pending / `needs_captions`); a
+daily 429 on the free slot ends Gemini for the day with no hand-over to paid.
+The M2 Docker image must exclude `.env` via `.dockerignore` (secrets come from
+Secrets Manager, never the image). Until M3 the cloud is the only writer of
+this state; the laptop must not run `tick` against the same data without
+pulling first.
+
 ## Milestones
 
 - **M1 (local, no AWS):** ledger, discovery, classifier v0, budget policy,
