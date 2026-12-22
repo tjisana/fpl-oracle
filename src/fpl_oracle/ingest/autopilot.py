@@ -33,7 +33,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -64,6 +64,10 @@ from fpl_oracle.ingest.classify import Classifier, is_skipped_kind
 from fpl_oracle.ingest.discovery import UploadsClient, YouTubeUploadsClient, discover
 from fpl_oracle.ingest.gemini_transcripts import free_only_enabled, gemini_api_key_present
 from fpl_oracle.ingest.harvest import (
+    COOLDOWN_WAIT_PREFIX,
+    FALLBACK_SLOT,
+    FREE_SLOT_LIMIT,
+    GEMINI_PAUSED_PREFIX,
     REASON_BUDGET,
     REASON_TOO_LONG,
     WARN_BELOW_WEIGHT_FRACTION,
@@ -102,6 +106,9 @@ logger = logging.getLogger(__name__)
 # Why a video left Gemini that more waiting will not fix: in no-captions
 # mode it becomes `needs_captions`.
 NEEDS_CAPTIONS_REASONS = frozenset({REASON_TOO_LONG})
+
+# No new video is started on Gemini once a tick has run this long.
+GEMINI_START_CUTOFF = timedelta(minutes=60)
 
 # Statuses a tick will try to spend on.
 _WORKABLE = ("new", "pending")
@@ -309,6 +316,8 @@ def _tick_body(
     if limits and all(start_usage.key_failed(m, today) for m in limits):
         gemini_usable = False  # a key-level error already hit today: do not burn a request
     captions_blocked = False
+    start_cutoff = now + GEMINI_START_CUTOFF  # `now` is still the tick's start
+    timed_out: set[str] = set()
     caption_calls = 0
     labelled = False  # a row got a quota-wait label this tick (needs a save)
     total_before = usage_total(load_usage(hconf.state_dir))
@@ -319,22 +328,43 @@ def _tick_body(
         live = live_limits(usage, limits, quota_day(now))
         used = daily_used(usage, live, quota_day(now))
         limit = daily_limit(live)
+        # A row under the final-window reserve may not count on a cooling slot's
+        # allowance, or it would eat the reserve out of the slots still working.
+        spend_live = live
+        slot_caps: dict[str, int] = {}
+        if daily_cap(row, now, deadline, limit, policy) < limit:
+            # A hand-over must not spend the fallback's share of the reserve.
+            slot_caps[FALLBACK_SLOT] = max(0, FREE_SLOT_LIMIT - policy.reserve_requests)
+            spend_live = {
+                m: n for m, n in live.items() if usage.cooling_until(m, now) is None
+            } or live
+        spend_used = daily_used(usage, spend_live, quota_day(now))
+        spend_limit = daily_limit(spend_live)
         # An unknown duration cannot be costed: wait for a scan to fill it.
         affordable = row.duration_s is not None and may_spend(
-            row, cost, used_today=used, now=now, deadline=deadline, limit=limit, policy=policy
+            row,
+            cost,
+            used_today=spend_used,
+            now=now,
+            deadline=deadline,
+            limit=spend_limit,
+            policy=policy,
         )
         use_gemini = gemini_usable
         off_reason: str | None = None
         allowance: int | None = None
         if affordable:
             if cost is not None:
-                allowance = max(0, daily_cap(row, now, deadline, limit, policy) - used)
+                cap = daily_cap(row, now, deadline, spend_limit, policy)
+                allowance = max(0, cap - spend_used)
         else:
             # Held back by the reserve rule (or an unknown duration). Only the
             # deadline backstop overrides it, and only through captions.
             if not (captions_enabled and in_backstop(deadline, now, hconf.backstop_hours)):
                 if row.duration_s is not None and (
-                    row.last_error is None or row.last_error in ALL_WAIT_LABELS
+                    row.last_error is None
+                    or row.last_error in ALL_WAIT_LABELS
+                    or row.last_error.startswith((COOLDOWN_WAIT_PREFIX, GEMINI_PAUSED_PREFIX))
                 ):
                     # Label why it waits; the row stays new/pending (not needs_captions).
                     if cost is not None and used + cost <= limit:
@@ -352,6 +382,9 @@ def _tick_body(
             max_requests=allowance,
             caption_calls=caption_calls,
             gemini_off_reason=off_reason,
+            timed_out=timed_out,
+            start_cutoff=start_cutoff,
+            slot_caps=slot_caps,
         )
         _spend_one(
             row, gameweek, deadline, hconf, captions_enabled, clock,

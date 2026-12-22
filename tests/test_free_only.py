@@ -8,6 +8,7 @@ import pytest
 
 from fpl_oracle.ingest import harvest as h
 from fpl_oracle.ingest.autopilot import AutopilotConfig, tick
+from fpl_oracle.ingest.autopilot_budget import daily_limit
 from fpl_oracle.ingest.gemini_transcripts import gemini_api_key_present
 from fpl_oracle.ingest.harvest import default_gemini_limits
 from fpl_oracle.ingest.ledger import load_ledger
@@ -15,6 +16,7 @@ from tests.test_autopilot_tick import DEADLINES, D, hrs, simple_world
 from tests.test_ingest_harvest import FakeCaptions, FakeGemini
 
 MODEL = "gemini-3.5-flash"
+FALLBACK = "gemini-3.8-flash@free"
 
 
 @pytest.fixture(autouse=True)
@@ -26,14 +28,17 @@ def _no_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_flag_unset_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     assert default_gemini_limits() == {MODEL: 100}  # conftest: paid placeholder, no free key
     monkeypatch.setenv("GEMINI_API_KEY_FREE", "free")
-    assert default_gemini_limits() == {f"{MODEL}@free": 18, MODEL: 100}
+    assert default_gemini_limits() == {f"{MODEL}@free": 18, FALLBACK: 18, MODEL: 100}
+    assert list(default_gemini_limits()) == [f"{MODEL}@free", FALLBACK, MODEL]
     assert gemini_api_key_present()
 
 
 def test_flag_with_free_key_only_free_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FPL_GEMINI_FREE_ONLY", "true")
     monkeypatch.setenv("GEMINI_API_KEY_FREE", "free")
-    assert default_gemini_limits() == {f"{MODEL}@free": 18}  # paid key present but ignored
+    limits = default_gemini_limits()
+    assert limits == {f"{MODEL}@free": 18, FALLBACK: 18}  # paid key present but ignored
+    assert daily_limit(limits) == 36
     assert gemini_api_key_present()
 
 

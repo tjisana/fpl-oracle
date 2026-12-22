@@ -23,7 +23,14 @@ from datetime import UTC, datetime, time, timedelta
 from pydantic import BaseModel
 
 from fpl_oracle.ingest.classify import FINAL_CLASS_KINDS, VideoKind, priority_multiplier
-from fpl_oracle.ingest.harvest import QUOTA_TZ, GeminiUsageFile, quota_day, request_cost
+from fpl_oracle.ingest.harvest import (
+    QUOTA_TZ,
+    QUOTA_WAIT_FREE,
+    QUOTA_WAIT_PAID,
+    GeminiUsageFile,
+    quota_day,
+    request_cost,
+)
 from fpl_oracle.ingest.ledger import LedgerRow
 
 DEFAULT_FINAL_WINDOW_HOURS = 36.0
@@ -36,8 +43,6 @@ EST_COST_PER_REQUEST_USD = 0.05
 # `last_error` text on a row the tick could not afford today (the row stays
 # `pending`/`new`; it is NOT `needs_captions`). The status/report tools key on
 # these to tell "waiting for quota" from "needs captions".
-QUOTA_WAIT_FREE = "free quota exhausted"
-QUOTA_WAIT_PAID = "daily Gemini budget used up"
 QUOTA_WAIT_REASONS = frozenset({QUOTA_WAIT_FREE, QUOTA_WAIT_PAID})
 # Held back only by the final-window reserve (budget remains, but it is saved
 # for final/selection videos). Not "quota exhausted".

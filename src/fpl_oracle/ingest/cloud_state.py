@@ -59,6 +59,7 @@ from fpl_oracle.ingest.cloud_tick import (
 from fpl_oracle.ingest.discovery import SHORT_MARK
 from fpl_oracle.ingest.harvest import (
     FREE_SLOT_LIMIT,
+    FREE_SLOT_MODELS,
     FREE_SLOT_SUFFIX,
     GeminiUsageFile,
     ModelUsage,
@@ -166,7 +167,7 @@ def _release(lock: S3Lock) -> None:
 
 def merge_usage(a: GeminiUsageFile, b: GeminiUsageFile) -> GeminiUsageFile:
     """Counters never go backwards: max count per (model/slot, day), union of the
-    exhausted and key-failed day markers."""
+    exhausted and key-failed day markers, the later cooldown."""
     out = GeminiUsageFile()
     for name in sorted(set(a.models) | set(b.models)):
         ma, mb = a.models.get(name, ModelUsage()), b.models.get(name, ModelUsage())
@@ -175,6 +176,10 @@ def merge_usage(a: GeminiUsageFile, b: GeminiUsageFile) -> GeminiUsageFile:
             requests={d: max(ma.requests.get(d, 0), mb.requests.get(d, 0)) for d in sorted(days)},
             exhausted_days=sorted(set(ma.exhausted_days) | set(mb.exhausted_days)),
             key_failed_days=sorted(set(ma.key_failed_days) | set(mb.key_failed_days)),
+            cooldown_until=max(
+                (t for t in (ma.cooldown_until, mb.cooldown_until) if t is not None),
+                default=None,
+            ),
         )
     return out
 
@@ -674,8 +679,10 @@ def build_report(
         reserve_waiting=reserve,
         needs_captions=captions,
         free_used_today=sum(usage.used(m, day) for m in free_slots),
-        free_limit=FREE_SLOT_LIMIT,
-        free_exhausted=any(usage.is_exhausted(m, day) for m in free_slots),
+        free_limit=FREE_SLOT_LIMIT * len(FREE_SLOT_MODELS),
+        free_exhausted=all(
+            usage.is_exhausted(f"{m}{FREE_SLOT_SUFFIX}", day) for m in FREE_SLOT_MODELS
+        ),
         last_tick=last_tick,
         target_gameweek=target_gameweek,
         waiting_target_gw=sum(c.target_gw for c in counts),

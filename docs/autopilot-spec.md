@@ -87,7 +87,40 @@ final 1.0, transfers/plan 0.6, other 0.3, review/live/show 0 (skip).
 
 ## Budget policy (extends harvest-spec §4-5)
 
-Daily limit is per key slot, free first: `<model>@free` (18/day, key `GEMINI_API_KEY_FREE`, added only if set) then the paid `<model>` (100/day); the budget pools live slots only (a dead or 429-exhausted slot leaves the pool). Per Pacific quota day:
+Daily limit is per slot, free first: `gemini-3.5-flash@free` then the fallback `gemini-3.8-flash@free` (18/day each, key `GEMINI_API_KEY_FREE`, added only if set; 36/day in free-only mode), then the paid `gemini-3.5-flash` (100/day, no paid fallback); the budget pools live slots only (a dead or 429-exhausted slot leaves the pool).
+
+**Overload cooldown (free slots only):** a 503 / UNAVAILABLE cools that
+`@free` slot for 100 min (30 min within 24 h of the deadline; under 2 h so
+drifting hourly ticks find it usable), stored as `cooldown_until` in
+`gemini_usage.json`; a success clears it and a merge keeps the later one.
+Timeouts, transport errors, 500/502/504 and anything on a paid slot set no
+cooldown (backoff and hand-over only). Cooling slots are not chosen. A video
+held back only by cooldown stays pending: no request, no captions, no attempt.
+
+**Capacity trouble is not the video's fault:** if a slot failed transiently for
+the video in this run, or a slot with budget is cooling, a later non-transient
+failure is retried later (no `gemini_error_day`, no captions); a dead key is
+handled as before. Within 24 h of the deadline the per-video transient retry
+wait is at most 1 h: always after a 503 or beside a cooling slot, and for the
+first 3 other transient failures (then the normal 6 h step).
+
+**Bad videos:** after the second run in a Pacific day with a definite error
+(not transient, not quota, not a dead key) on a video, `gemini_error_day` is
+set. A run in which another slot returned 503 for the video, or is cooling with
+budget left, is not counted (a timeout or a second definite error is). A
+non-transient error from a paid slot is final at once.
+
+**Tick watchdog:** after timeouts on 2 different videos no more Gemini requests
+are sent that tick, and no new video starts on Gemini after 60 min. Those
+videos stay pending (no captions, Gemini not marked unavailable).
+
+**Reserve and split budget:** on a protected day, videos under the reserve do
+not count cooling slots in the pool, and may not take the fallback free slot
+past `18 - reserve` requests, hand-over included. A video is read on one slot, so if the
+slots together have enough requests but none has alone, it waits as for
+exhausted quota (no captions). The deadline backstop applies to all of these.
+
+Per Pacific quota day:
 
 1. Order pending videos by `creator_weight x kind_multiplier`, then newest.
 2. **Final-window reserve:** a quota day that overlaps the 36 h before the
@@ -222,9 +255,9 @@ Free-only guard: the cloud tick FORCES `FPL_GEMINI_FREE_ONLY=1` and also drops
 guarantee (`load_dotenv()` re-adds the variable if a `.env` exists), so the
 real guard is the flag: while it is set the Gemini client refuses to read
 `GEMINI_API_KEY` and `slot_key_env` refuses a paid slot. `default_gemini_limits()`
-returns only the `<model>@free` slot (empty when `GEMINI_API_KEY_FREE` is
+returns only the `@free` slots (empty when `GEMINI_API_KEY_FREE` is
 unset, so Gemini is unavailable and videos stay pending / `needs_captions`); a
-daily 429 on the free slot ends Gemini for the day with no hand-over to paid.
+daily 429 on a free slot hands over only to the other free slot, never to paid.
 The M2 Docker image must exclude `.env` via `.dockerignore` (secrets come from
 Secrets Manager, never the image). Until M3 the cloud is the only writer of
 this state; the laptop must not run `tick` against the same data without

@@ -7,6 +7,7 @@ import io
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rich.console import Console
@@ -22,9 +23,13 @@ from fpl_oracle.ingest.autopilot import (
     tick,
     usage_total,
 )
-from fpl_oracle.ingest.autopilot_budget import BudgetPolicy
+from fpl_oracle.ingest.autopilot_budget import (
+    QUOTA_WAIT_RESERVE,
+    BudgetPolicy,
+    is_quota_wait,
+)
 from fpl_oracle.ingest.ledger import GameweekDeadline, load_ledger
-from fpl_oracle.ingest.transcripts import save_transcript
+from fpl_oracle.ingest.transcripts import Transcript, save_transcript
 from fpl_oracle.roster.models import Creator
 from tests.test_autopilot_units import FakeUploads, creator, vid
 from tests.test_ingest_harvest import (
@@ -772,3 +777,194 @@ class TestQuotaWaitLabel:
         )  # fmt: skip
         rows = load_ledger(tmp_path / "state").rows
         assert [r.last_error for r in rows.values() if r.status != "ok"] == ["free quota exhausted"]
+
+
+FREE_A = f"{MODEL}@free"
+FREE_B = f"{h.FALLBACK_FREE_MODEL}@free"
+
+
+class TestOverloadCooldownTick:
+    def _tick(
+        self,
+        tmp_path: Path,
+        now: datetime,
+        world: tuple[list[Creator], FakeUploads],
+        gemini: h.GeminiReader,
+        captions: FakeCaptions,
+        clock: Callable[[], datetime] | None = None,
+    ) -> TickResult:
+        registry, uploads = world
+        config = AutopilotConfig(
+            harvest=h.HarvestConfig(
+                gemini_daily_limits={FREE_A: 18, FREE_B: 18},
+                state_dir=tmp_path / "state",
+                transcript_dir=tmp_path / "transcripts",
+            )
+        )
+        return tick(
+            clock=clock or (lambda: now),
+            deadlines=DEADLINES,
+            registry=registry,
+            uploads=uploads,
+            config=config,
+            captions_enabled=False,
+            gemini_reader=gemini,
+            caption_reader=captions,
+            gemini_available=lambda: True,
+            sleep=lambda _s: None,
+        )
+
+    def test_later_videos_send_nothing_and_are_not_in_an_error_state(self, tmp_path: Path) -> None:
+        gemini = FakeGemini({"v0": [err503(), err503()]})
+        captions = FakeCaptions()
+        res = self._tick(tmp_path, D - hrs(40), simple_world(3), gemini, captions)
+        assert len(gemini.calls) == 2 and res.requests_this_run == 2
+        assert captions.calls == [] and res.errors == []
+        rows = load_ledger(tmp_path / "state").rows
+        assert {r.status for r in rows.values()} == {"pending"}
+        for video_id in ("v1", "v2"):
+            assert (rows[video_id].last_error or "").startswith(h.COOLDOWN_WAIT_PREFIX)
+
+    @pytest.mark.parametrize(
+        ("title", "published", "sent"),
+        [
+            ("GW12 captain picks", D - hrs(60), False),  # early: under the reserve
+            ("GW12 Team Selection", D - hrs(60), True),  # final kind: full pool
+        ],
+    )
+    def test_a_cooling_primary_does_not_let_early_videos_eat_the_reserve(
+        self, tmp_path: Path, title: str, published: datetime, sent: bool
+    ) -> None:
+        now = D - hrs(20)
+        usage = h.GeminiUsageFile()
+        for _ in range(8):  # the fallback is at its reserve cap (18 - 10)
+            usage.add_request(FREE_B, h.quota_day(now))
+        usage.set_cooldown(FREE_A, now + hrs(1))
+        h.save_usage(usage, tmp_path / "state")
+        gemini = FakeGemini()
+        world = simple_world(1, title=title, published=published)
+        self._tick(tmp_path, now, world, gemini, FakeCaptions())
+        assert bool(gemini.calls) is sent
+        if not sent:
+            row = load_ledger(tmp_path / "state").rows["v0"]
+            assert row.last_error == QUOTA_WAIT_RESERVE
+
+    def test_split_budget_is_reported_as_a_quota_wait(self, tmp_path: Path) -> None:
+        now = D - hrs(40)
+        usage = h.GeminiUsageFile()
+        for slot in (FREE_A, FREE_B):
+            for _ in range(16):
+                usage.add_request(slot, h.quota_day(now))
+        h.save_usage(usage, tmp_path / "state")
+        gemini = FakeGemini()
+        world = simple_world(1, duration=5000)
+        self._tick(tmp_path, now, world, gemini, FakeCaptions())
+        row = load_ledger(tmp_path / "state").rows["v0"]
+        assert gemini.calls == [] and row.status == "pending"
+        assert is_quota_wait(row)
+
+    def test_timeouts_on_two_videos_stop_gemini_for_the_tick(self, tmp_path: Path) -> None:
+        timeouts: dict[str, list[object]] = {f"v{i}": [TimeoutError("x")] * 2 for i in range(5)}
+        gemini = FakeGemini(timeouts)
+        captions = FakeCaptions()
+        res = self._tick(tmp_path, D - hrs(40), simple_world(5), gemini, captions)
+        assert gemini.calls == [("v0", FREE_A), ("v0", FREE_B), ("v1", FREE_A)]
+        assert res.requests_this_run == 3 and captions.calls == []
+        rows = load_ledger(tmp_path / "state").rows
+        assert {r.status for r in rows.values()} == {"pending"}
+        for video_id in ("v2", "v3", "v4"):
+            assert (rows[video_id].last_error or "").startswith(h.GEMINI_PAUSED_PREFIX)
+
+    def test_no_new_gemini_video_after_an_hour(self, tmp_path: Path) -> None:
+        state = {"t": D - hrs(40)}
+        inner = FakeGemini()
+
+        def slow(video_id: str, duration: float | None, **kw: Any) -> Transcript:
+            state["t"] += timedelta(minutes=25)
+            return inner(video_id, duration, **kw)
+
+        self._tick(
+            tmp_path,
+            D - hrs(40),
+            simple_world(5),
+            slow,
+            FakeCaptions(),
+            clock=lambda: state["t"],
+        )
+        assert [v for v, _m in inner.calls] == ["v0", "v1", "v2"]
+        rows = load_ledger(tmp_path / "state").rows
+        assert rows["v3"].status == "pending"
+        assert (rows["v3"].last_error or "").startswith(h.GEMINI_PAUSED_PREFIX)
+
+    def test_handover_cannot_spend_the_fallbacks_reserve(self, tmp_path: Path) -> None:
+        start = D - hrs(9)  # protected day; 503s on the primary all day
+        inner = FakeGemini()
+
+        def primary_down(video_id: str, duration: float | None, **kw: Any) -> Transcript:
+            if kw["model"] == FREE_A:
+                before = kw["before_request"]
+                before()
+                raise err503()
+            return inner(video_id, duration, **kw)
+
+        world = simple_world(14, title="GW12 captain picks", published=D - hrs(60))
+        for hour in range(8):
+            self._tick(tmp_path, start + hrs(hour), world, primary_down, FakeCaptions())
+        usage = h.load_usage(tmp_path / "state")
+        assert usage.used(FREE_B, h.quota_day(start)) == 8
+
+    def test_finals_survive_a_primary_outage_while_the_fallback_404s(self, tmp_path: Path) -> None:
+        start = D - hrs(9)  # deadline day
+
+        def reader(video_id: str, duration: float | None, **kw: Any) -> Transcript:
+            kw["before_request"]()
+            if kw["model"] == FREE_B:
+                raise ApiError(404, "model not found", "NOT_FOUND")
+            if now["t"] < start + hrs(3):
+                raise err503()
+            return _transcript(video_id, f"gemini:{kw['model']}")
+
+        now = {"t": start}
+        world = simple_world(6)
+        for hour in range(6):
+            now["t"] = start + hrs(hour)
+            self._tick(tmp_path, now["t"], world, reader, FakeCaptions())
+        rows = load_ledger(tmp_path / "state").rows
+        assert [r.status for r in rows.values()] == ["ok"] * 6
+
+    def test_503_failures_keep_the_cap_and_do_not_use_up_the_others(self, tmp_path: Path) -> None:
+        start = D - hrs(20)
+        errors: list[Exception] = [err503()] * 5 + [ApiError(500, "boom", "INTERNAL")] * 4
+        waits: list[timedelta] = []
+        config = h.HarvestConfig(
+            gemini_daily_limits={MODEL: 100},
+            state_dir=tmp_path / "state",
+            transcript_dir=tmp_path / "transcripts",
+        )
+        gemini = FakeGemini({"v0": list(errors)})
+        target = h.CreatorTarget(
+            creator_id="c0",
+            name="c0",
+            weight=1.0,
+            video=h.VideoRef(video_id="v0", title="t", duration_seconds=600),
+        )
+        now = start
+        for _ in errors:
+            h.run_harvest(
+                12,
+                [target],
+                D,
+                config,
+                now=lambda at=now: at,
+                gemini_reader=gemini,
+                caption_reader=FakeCaptions(),
+                gemini_available=lambda: True,
+                captions_enabled=False,
+            )
+            retry_after = h.load_state(12, config.state_dir).videos["v0"].retry_after
+            assert retry_after is not None
+            waits.append(retry_after - now)
+            now = retry_after
+        capped = [timedelta(minutes=30)] + [timedelta(hours=1)] * 4
+        # three more capped waits for the other failures, then the 6 h step
+        assert waits == [*capped, *[timedelta(hours=1)] * 3, timedelta(hours=6)]

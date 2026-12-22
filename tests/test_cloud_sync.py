@@ -903,11 +903,11 @@ class TestCloudTick:
             return 0
 
         cloud_tick.run([], store=FakeStore(), tick_main=run_real_tick)
-        assert results == [{"gemini-3.5-flash@free": 18}]
+        assert results == [{"gemini-3.5-flash@free": 18, "gemini-3.8-flash@free": 18}]
         assert gemini.calls
         assert all(model.endswith("@free") for _v, model in gemini.calls)
-        # the daily 429 on the free slot ended Gemini for the day: no hand-over to paid
-        assert len(gemini.calls) == 1
+        # the daily 429 handed over to the free fallback model, never to paid
+        assert gemini.calls[1] == ("v0", "gemini-3.8-flash@free")
 
 
 class TestS3ObjectStore:

@@ -12,6 +12,7 @@ import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from xml.etree.ElementTree import ParseError
 
 import httpx
@@ -1452,21 +1453,21 @@ class TestFreeThenPaidSlots:
         monkeypatch.setenv("GEMINI_API_KEY", "x")
         monkeypatch.setenv("GEMINI_API_KEY_FREE", "y")
         limits = h.default_gemini_limits()
-        assert list(limits) == [self.FREE, MODEL]
+        assert list(limits) == [self.FREE, f"{h.FALLBACK_FREE_MODEL}@free", MODEL]
         assert limits[self.FREE] == h.FREE_SLOT_LIMIT
 
     def test_a_free_key_alone_means_no_paid_slot(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(h, "load_dotenv", lambda: None)
         monkeypatch.setenv("GEMINI_API_KEY", "")
         monkeypatch.setenv("GEMINI_API_KEY_FREE", "y")
-        assert list(h.default_gemini_limits()) == [self.FREE]
+        assert list(h.default_gemini_limits()) == [self.FREE, f"{h.FALLBACK_FREE_MODEL}@free"]
 
     def test_default_reader_routes_the_slot_to_its_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen: dict[str, object] = {}
 
-        def fake_read(video_id: str, duration: float | None, **kw: object) -> Transcript:
+        def fake_read(video_id: str, duration: float | None, **kw: Any) -> Transcript:
             seen.update(kw)
             return _transcript(video_id, "x")
 
@@ -1582,3 +1583,306 @@ class TestFreeThenPaidSlots:
         assert gemini.calls == [("vid-a", self.FREE)]
         assert captions.calls == []
         assert state_of(cfg).videos["vid-a"].retry_after is not None
+
+
+class TestFallbackModelAndCooldown:
+    PRIMARY = f"{MODEL}@free"
+    FALLBACK = f"{h.FALLBACK_FREE_MODEL}@free"
+
+    def _cfg(self, config: h.HarvestConfig) -> h.HarvestConfig:
+        limits = {self.PRIMARY: h.FREE_SLOT_LIMIT, self.FALLBACK: h.FREE_SLOT_LIMIT}
+        return config.model_copy(update={"gemini_daily_limits": limits})
+
+    def _cooldown(self, cfg: h.HarvestConfig, slot: str) -> datetime | None:
+        return h.load_usage(cfg.state_dir).models[slot].cooldown_until
+
+    def test_primary_503_falls_back_in_the_same_run(self, config: h.HarvestConfig) -> None:
+        cfg = self._cfg(config)
+        gemini = FakeGemini({"vid-a": [err503()]})
+        captions = FakeCaptions()
+        run([target("a", 0.9), target("b", 0.5)], cfg, gemini=gemini, captions=captions)
+        assert gemini.calls == [
+            ("vid-a", self.PRIMARY),
+            ("vid-a", self.FALLBACK),
+            ("vid-b", self.FALLBACK),  # the cooling primary is left alone
+        ]
+        assert captions.calls == []
+        assert state_of(cfg).videos["vid-a"].source == f"gemini:{self.FALLBACK}"
+        assert self._cooldown(cfg, self.PRIMARY) == T0 + h.SLOT_COOLDOWN
+        assert self._cooldown(cfg, self.FALLBACK) is None
+
+    def test_both_503_cools_both_and_the_next_video_sends_nothing(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = self._cfg(config)
+        gemini = FakeGemini({"vid-a": [err503(), err503()]})
+        captions = FakeCaptions()
+        result, *_ = run(
+            [target("a", 0.9), target("b", 0.5)], cfg, gemini=gemini, captions=captions
+        )
+        assert gemini.calls == [("vid-a", self.PRIMARY), ("vid-a", self.FALLBACK)]
+        assert result.gemini_requests_this_run == 2
+        assert captions.calls == []
+        vs = state_of(cfg).videos["vid-b"]
+        assert (vs.status, vs.attempts, vs.gemini_requests_used) == ("pending", 0, 0)
+        assert vs.retry_after is None and vs.fell_back_reason is None
+        assert (vs.last_error or "").startswith(h.COOLDOWN_WAIT_PREFIX)
+        later = FakeGemini()
+        flags = h.RunFlags()
+        h.run_harvest(
+            9,
+            [target("b", 0.5)],
+            FAR_DEADLINE,
+            cfg,
+            now=Clock().now,
+            gemini_reader=later,
+            caption_reader=captions,
+            flags=flags,
+        )
+        assert later.calls == [] and flags.gemini_available is True
+
+    def test_cooldown_expires_and_success_clears_it(self, config: h.HarvestConfig) -> None:
+        cfg = self._cfg(config)
+        run([target("a", 0.9)], cfg, gemini=FakeGemini({"vid-a": [err503(), err503()]}))
+        gemini = FakeGemini()
+        clock = Clock(T0 + timedelta(hours=2))
+        run([target("a", 0.9)], cfg, clock=clock, gemini=gemini)
+        assert gemini.calls == [("vid-a", self.PRIMARY)]
+        assert self._cooldown(cfg, self.PRIMARY) is None
+
+    @pytest.mark.parametrize(
+        ("hours", "expected"),
+        [(20, timedelta(minutes=30)), (24, timedelta(minutes=30)), (25, timedelta(minutes=100))],
+    )
+    def test_cooldown_is_shorter_near_the_deadline(
+        self, config: h.HarvestConfig, hours: int, expected: timedelta
+    ) -> None:
+        cfg = self._cfg(config)
+        run(
+            [target("a", 0.9)],
+            cfg,
+            gemini=FakeGemini({"vid-a": [err503(), err503()]}),
+            deadline=T0 + timedelta(hours=hours),
+        )
+        assert self._cooldown(cfg, self.PRIMARY) == T0 + expected
+        assert self._cooldown(cfg, self.FALLBACK) == T0 + expected
+
+    def test_backstop_still_uses_captions_while_cooling(self, config: h.HarvestConfig) -> None:
+        cfg = self._cfg(config)
+        captions = FakeCaptions()
+        run(
+            [target("a", 0.9), target("b", 0.5)],
+            cfg,
+            gemini=FakeGemini({"vid-a": [err503(), err503()]}),
+            captions=captions,
+            deadline=T0 + timedelta(hours=1),
+        )
+        assert captions.calls == ["vid-a", "vid-b"]
+
+    def test_dry_run_agrees_that_cooling_slots_are_not_used(self, config: h.HarvestConfig) -> None:
+        cfg = self._cfg(config)
+        usage = h.GeminiUsageFile()
+        usage.set_cooldown(self.PRIMARY, T0 + timedelta(hours=1))
+        h.save_usage(usage, cfg.state_dir)
+
+        def plan() -> str | None:
+            return (
+                h.plan_harvest(9, [target("a", 0.9)], FAR_DEADLINE, cfg, now=Clock().now)
+                .rows[0]
+                .source
+            )
+
+        assert plan() == f"gemini:{self.FALLBACK} (1 request)"
+        usage.set_cooldown(self.FALLBACK, T0 + timedelta(hours=1))
+        h.save_usage(usage, cfg.state_dir)
+        assert (plan() or "").startswith(f"waiting ({h.COOLDOWN_WAIT_PREFIX}")
+
+    def test_usage_file_without_cooldown_loads(self, tmp_path: Path) -> None:
+        (tmp_path / "gemini_usage.json").write_text('{"models": {"m": {"requests": {"d": 1}}}}')
+        assert h.load_usage(tmp_path).models["m"].cooldown_until is None
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            TimeoutError("deadline"),
+            httpx.ConnectError("down"),
+            ApiError(500, "boom", "INTERNAL"),
+            ApiError(502, "bad gateway"),
+            ApiError(504, "slow", "DEADLINE_EXCEEDED"),
+        ],
+    )
+    def test_only_a_503_cools_a_slot(self, config: h.HarvestConfig, error: Exception) -> None:
+        cfg = self._cfg(config)
+        gemini = FakeGemini({"vid-a": [error, error]})
+        run([target("a", 0.9)], cfg, gemini=gemini)
+        assert gemini.calls == [("vid-a", self.PRIMARY), ("vid-a", self.FALLBACK)]
+        assert self._cooldown(cfg, self.PRIMARY) is None
+        assert self._cooldown(cfg, self.FALLBACK) is None
+        assert state_of(cfg).videos["vid-a"].retry_after == T0 + timedelta(minutes=30)
+
+    def test_a_timing_out_top_video_does_not_block_the_next(self, config: h.HarvestConfig) -> None:
+        cfg = self._cfg(config)
+        timeouts: list[object] = [TimeoutError("x")] * 6
+        gemini = FakeGemini({"vid-a": timeouts})
+        clock = Clock()
+        for i in range(3):
+            clock.t = T0 + timedelta(hours=7 * i)  # past every backoff step
+            targets = [target("a", 0.9), target(f"b{i}", 0.5)]
+            run(targets, cfg, clock=clock, gemini=gemini)
+            assert state_of(cfg).videos[f"vid-b{i}"].source == f"gemini:{self.PRIMARY}"
+
+    def test_paid_slots_are_never_cooled(self, config: h.HarvestConfig) -> None:
+        cfg = config.model_copy(update={"gemini_daily_limits": {MODEL: 10}})
+        gemini = FakeGemini({"vid-a": [err503()]})
+        run([target("a", 0.9), target("b", 0.5), target("c", 0.3)], cfg, gemini=gemini)
+        assert gemini.calls == [("vid-a", MODEL), ("vid-b", MODEL), ("vid-c", MODEL)]
+        assert self._cooldown(cfg, MODEL) is None
+        assert state_of(cfg).videos["vid-c"].status == "ok"
+
+    @pytest.mark.parametrize(
+        "second",
+        [ApiError(400, "bad video", "INVALID_ARGUMENT"), err429_daily()],
+    )
+    @pytest.mark.parametrize("first", [err503(), TimeoutError("x")])
+    def test_a_non_transient_failure_after_a_transient_one_is_retried(
+        self, config: h.HarvestConfig, first: Exception, second: Exception
+    ) -> None:
+        cfg = self._cfg(config)
+        gemini = FakeGemini({"vid-a": [first, second]})
+        captions = FakeCaptions()
+        run([target("a", 0.9)], cfg, gemini=gemini, captions=captions)
+        vs = state_of(cfg).videos["vid-a"]
+        assert len(gemini.calls) == 2 and captions.calls == []
+        assert vs.status == "pending" and vs.gemini_error_day is None
+        assert vs.retry_after == T0 + timedelta(minutes=30)
+        assert vs.fell_back_reason is None
+
+    def test_a_non_transient_failure_beside_a_cooling_slot_is_retried(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = self._cfg(config)
+        usage = h.GeminiUsageFile()
+        usage.set_cooldown(self.PRIMARY, T0 + timedelta(hours=1))
+        h.save_usage(usage, cfg.state_dir)
+        gemini = FakeGemini({"vid-a": [ApiError(400, "bad", "INVALID_ARGUMENT")]})
+        captions = FakeCaptions()
+        run([target("a", 0.9)], cfg, gemini=gemini, captions=captions)
+        vs = state_of(cfg).videos["vid-a"]
+        assert gemini.calls == [("vid-a", self.FALLBACK)] and captions.calls == []
+        assert vs.gemini_error_day is None and vs.retry_after is not None
+
+    def test_drifting_ticks_two_hours_apart_find_the_slot_usable(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = self._cfg(config)
+        clock = Clock()
+
+        def slow_503(video_id: str, duration: float | None, **kw: Any) -> Transcript:
+            clock.t += timedelta(minutes=8)  # failure latency
+            raise err503()
+
+        h.run_harvest(
+            9,
+            [target("a", 0.9)],
+            FAR_DEADLINE,
+            cfg,
+            now=clock.now,
+            gemini_reader=slow_503,
+            caption_reader=FakeCaptions(),
+        )
+        gemini = FakeGemini()
+        clock.t = T0 + timedelta(hours=1, minutes=57)
+        run([target("a", 0.9)], cfg, clock=clock, gemini=gemini)
+        assert gemini.calls == [("vid-a", self.PRIMARY)]
+
+    @pytest.mark.parametrize(
+        ("hours", "failures", "expected"),
+        [
+            (20, 2, timedelta(hours=1)),
+            (20, 3, timedelta(hours=6)),
+            (80, 2, timedelta(hours=6)),
+        ],
+    )
+    def test_video_backoff_is_capped_near_the_deadline(
+        self, config: h.HarvestConfig, hours: int, failures: int, expected: timedelta
+    ) -> None:
+        cfg = config.model_copy(update={"gemini_daily_limits": {MODEL: 10}})
+        usage_state = h.HarvestState(gameweek=9)
+        usage_state.videos["vid-a"] = h.VideoState(
+            video_id="vid-a", creator_id="a", transient_failures=failures
+        )
+        h.save_state(usage_state, cfg.state_dir)
+        run(
+            [target("a", 0.9)],
+            cfg,
+            gemini=FakeGemini({"vid-a": [ApiError(500, "boom", "INTERNAL")]}),
+            deadline=T0 + timedelta(hours=hours),
+        )
+        assert state_of(cfg).videos["vid-a"].retry_after == T0 + expected
+
+    def test_split_budget_is_a_quota_wait_without_captions(self, config: h.HarvestConfig) -> None:
+        cfg = config.model_copy(update={"gemini_daily_limits": {self.PRIMARY: 2, self.FALLBACK: 2}})
+        gemini = FakeGemini()
+        captions = FakeCaptions()
+        three_windows = target("a", 0.9, duration=5000)
+        planned = h.plan_harvest(9, [three_windows], FAR_DEADLINE, cfg, now=Clock().now)
+        assert (planned.rows[0].source or "").startswith("waiting (")
+        run([three_windows], cfg, gemini=gemini, captions=captions)
+        vs = state_of(cfg).videos["vid-a"]
+        assert gemini.calls == [] and captions.calls == []
+        assert (vs.status, vs.attempts, vs.fell_back_reason) == ("pending", 0, None)
+        assert vs.last_error == h.quota_wait_label()
+        # not a split any more (3 requests, 1 + 1 left): ordinary budget fallback
+        usage = h.load_usage(cfg.state_dir)
+        for slot in (self.PRIMARY, self.FALLBACK):
+            usage.add_request(slot, h.quota_day(T0))
+        h.save_usage(usage, cfg.state_dir)
+        run([three_windows], cfg, gemini=gemini, captions=captions)
+        assert captions.calls == ["vid-a"]
+
+    @pytest.mark.parametrize("bad", [1, 2])
+    def test_bad_videos_over_a_final_day_stay_under_a_small_ceiling(
+        self, config: h.HarvestConfig, bad: int
+    ) -> None:
+        """The primary keeps failing transiently while the fallback rejects the
+        video outright; hourly runs up to the deadline."""
+        cfg = self._cfg(config)
+        sent: list[str] = []
+
+        def reader(video_id: str, duration: float | None, **kw: Any) -> Transcript:
+            before, model = kw["before_request"], kw["model"]
+            before()
+            sent.append(video_id)
+            if model == self.PRIMARY:
+                raise ApiError(500, "boom", "INTERNAL")
+            raise ApiError(400, "bad video", "INVALID_ARGUMENT")
+
+        clock = Clock()
+        targets = [target(f"v{i}", 0.9 - i * 0.1) for i in range(bad)]
+        for hour in range(24):
+            clock.t = T0 + timedelta(hours=hour)
+            h.run_harvest(
+                9,
+                targets,
+                T0 + timedelta(hours=24),
+                cfg,
+                now=clock.now,
+                sleep=clock.sleep,
+                gemini_reader=reader,
+                caption_reader=FakeCaptions(),
+                captions_enabled=False,
+            )
+        # two runs x two slots, per Pacific day (the 24 h span two of them)
+        assert 0 < len(sent) <= 8 * bad
+        assert state_of(cfg).videos["vid-v0"].gemini_error_day is not None
+
+    def test_a_paid_non_transient_error_is_final_despite_free_trouble(
+        self, config: h.HarvestConfig
+    ) -> None:
+        cfg = config.model_copy(update={"gemini_daily_limits": {self.PRIMARY: 18, MODEL: 10}})
+        gemini = FakeGemini({"vid-a": [err503(), ApiError(400, "bad", "INVALID_ARGUMENT")]})
+        captions = FakeCaptions()
+        run([target("a", 0.9)], cfg, gemini=gemini, captions=captions)
+        assert gemini.calls == [("vid-a", self.PRIMARY), ("vid-a", MODEL)]
+        assert captions.calls == ["vid-a"]
+        assert state_of(cfg).videos["vid-a"].gemini_error_day == h.quota_day(T0)

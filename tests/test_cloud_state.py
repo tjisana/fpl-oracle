@@ -258,10 +258,10 @@ class TestReport:
         assert (rep.discovered, rep.ok, rep.waiting, rep.quota_waiting, rep.needs_captions) == (
             4, 1, 2, 1, 1,
         )  # fmt: skip
-        assert (rep.free_used_today, rep.free_limit) == (7, 18)
+        assert (rep.free_used_today, rep.free_limit) == (7, 36)
         cell = next(c for c in rep.rows if (c.creator_id, c.kind) == ("c1", "selection"))
         assert (cell.discovered, cell.ok, cell.waiting) == (2, 1, 1)
-        assert "7 of 18" in w.out
+        assert "7 of 36" in w.out
         assert "1 for quota" in w.out and "1 need captions" in w.out
         assert "outcome ran" in w.out and "3 request(s)" in w.out
         assert "WARNING" not in w.out
@@ -777,3 +777,17 @@ class TestPullInterruptedMidway:
         usage = cs.GeminiUsageFile.model_validate_json((w.state / "gemini_usage.json").read_text())
         assert usage.models["m"].requests == {"d1": 9}
         assert "locks/autopilot.lock" not in w.store.objects
+
+
+class TestUsageMergeCooldown:
+    def test_the_later_cooldown_is_kept(self) -> None:
+        early = cs.GeminiUsageFile.model_validate_json(
+            '{"models": {"m@free": {"cooldown_until": "2026-12-21T10:00:00Z"}}}'
+        )
+        late = cs.GeminiUsageFile.model_validate_json(
+            '{"models": {"m@free": {"cooldown_until": "2026-12-21T12:00:00Z"}}}'
+        )
+        for a, b in ((early, late), (late, early), (late, cs.GeminiUsageFile())):
+            got = cs.merge_usage(a, b).models["m@free"].cooldown_until
+            assert got == late.models["m@free"].cooldown_until
+        assert cs.merge_usage(cs.GeminiUsageFile(), cs.GeminiUsageFile()).models == {}

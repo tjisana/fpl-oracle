@@ -59,7 +59,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -109,6 +109,24 @@ FREE_SLOT_SUFFIX = "@free"
 PAID_SLOT_LIMIT = 100
 FREE_SLOT_LIMIT = 18
 DEFAULT_GEMINI_DAILY_LIMITS: Mapping[str, int] = {"gemini-3.5-flash": PAID_SLOT_LIMIT}
+# Models that get a `@free` slot, in the order tried. The extra one is a
+# fallback for when the primary is overloaded; it has no paid slot.
+FALLBACK_FREE_MODEL = "gemini-3.8-flash"
+FREE_SLOT_MODELS: tuple[str, ...] = (*DEFAULT_GEMINI_DAILY_LIMITS, FALLBACK_FREE_MODEL)
+FALLBACK_SLOT = f"{FALLBACK_FREE_MODEL}{FREE_SLOT_SUFFIX}"
+
+# After a 503 / UNAVAILABLE a FREE slot is left alone this long, so hourly runs
+# do not burn its daily budget on an overloaded model. Under 2 h on purpose:
+# hourly ticks drift, and failures land minutes after a tick starts.
+SLOT_COOLDOWN = timedelta(minutes=100)
+SLOT_COOLDOWN_NEAR_DEADLINE = timedelta(minutes=30)
+NEAR_DEADLINE_HOURS = 24.0
+COOLDOWN_WAIT_PREFIX = "gemini cooling down"
+
+# `last_error` text of a video waiting for Gemini quota (autopilot_budget keys
+# its quota-wait reporting on these).
+QUOTA_WAIT_FREE = "free quota exhausted"
+QUOTA_WAIT_PAID = "daily Gemini budget used up"
 
 
 def slot_model(slot: str) -> str:
@@ -127,25 +145,22 @@ def slot_key_env(slot: str) -> str:
 
 
 def default_gemini_limits() -> dict[str, int]:
-    """The configured slots, free first: a `<model>@free` slot is added only
-    when GEMINI_API_KEY_FREE is set. The paid slot is kept unless a free key
-    exists WITHOUT a paid one (then there is nothing to pay with).
+    """The configured slots, free first: the `<model>@free` slots (primary
+    then fallback) are added only when GEMINI_API_KEY_FREE is set. The paid
+    slot (primary model only) is kept unless a free key exists WITHOUT a paid
+    one (then there is nothing to pay with).
 
     With FPL_GEMINI_FREE_ONLY set, only the free slots are returned (an empty
     mapping when no free key exists: Gemini is simply unavailable)."""
     load_dotenv()
-    limits: dict[str, int] = {}
-    if free_only_enabled():
-        if os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR):
-            return {f"{m}{FREE_SLOT_SUFFIX}": FREE_SLOT_LIMIT for m in DEFAULT_GEMINI_DAILY_LIMITS}
-        return limits
     has_free = bool(os.environ.get(GEMINI_FREE_API_KEY_ENV_VAR))
-    has_paid = bool(os.environ.get(GEMINI_API_KEY_ENV_VAR))
-    for model, paid_limit in DEFAULT_GEMINI_DAILY_LIMITS.items():
-        if has_free:
-            limits[f"{model}{FREE_SLOT_SUFFIX}"] = FREE_SLOT_LIMIT
-        if has_paid or not has_free:
-            limits[model] = paid_limit
+    limits: dict[str, int] = (
+        {f"{m}{FREE_SLOT_SUFFIX}": FREE_SLOT_LIMIT for m in FREE_SLOT_MODELS} if has_free else {}
+    )
+    if free_only_enabled():
+        return limits
+    if os.environ.get(GEMINI_API_KEY_ENV_VAR) or not has_free:
+        limits.update(DEFAULT_GEMINI_DAILY_LIMITS)
     return limits
 
 
@@ -158,6 +173,20 @@ RETRY_BACKOFF: tuple[timedelta, ...] = (
     timedelta(hours=2),
     timedelta(hours=6),
 )
+
+# Within NEAR_DEADLINE_HOURS a retry never waits longer than this after a 503 /
+# cooling slot. Other transient failures get the cap only the first few times.
+RETRY_BACKOFF_NEAR_DEADLINE_CAP = timedelta(hours=1)
+NEAR_DEADLINE_CAPPED_FAILURES = 3
+
+# Runs in one Pacific day with a definite (non-transient, non-quota) error
+# before Gemini is given up on that video for the day.
+MAX_ERROR_RUNS_PER_DAY = 2
+
+# Timeouts on this many different videos stop all Gemini requests for the rest
+# of the run/tick (each one can hold a tick for many minutes).
+MAX_TIMED_OUT_VIDEOS = 2
+GEMINI_PAUSED_PREFIX = "gemini paused this tick"
 
 # One per-minute-quota window plus margin (the cap is per minute).
 PER_MINUTE_429_SLEEP_SECONDS = 65.0
@@ -195,11 +224,16 @@ class VideoState(BaseModel):
     gemini_requests_used: int = 0
     # 503 / timeout count only; drives the 30 min -> 2 h -> 6 h backoff step.
     transient_failures: int = 0
+    # How many of those came from a 503 or a cooling slot (not the video).
+    overload_failures: int = 0
     # Pacific quota day on which Gemini failed this video with a non-capacity
     # error; Gemini is skipped for it for the rest of that day (captions are
     # still allowed on later runs). Deliberately not `retry_after`, which
     # would also block captions.
     gemini_error_day: str | None = None
+    # Runs on `error_runs_day` in which some slot gave a definite error.
+    error_runs_day: str | None = None
+    error_runs: int = 0
     last_error: str | None = None
     retry_after: datetime | None = None
     fell_back_reason: str | None = None
@@ -223,6 +257,8 @@ class ModelUsage(BaseModel):
     # model: callers that run unattended skip Gemini for the rest of that day
     # instead of burning a counted request per run. A success clears them.
     key_failed_days: list[str] = Field(default_factory=list)
+    # Not chosen before this time (set by a transient failure).
+    cooldown_until: datetime | None = None
 
 
 class GeminiUsageFile(BaseModel):
@@ -256,6 +292,20 @@ class GeminiUsageFile(BaseModel):
     def clear_key_failed(self, model: str) -> None:
         if model in self.models:
             self.models[model].key_failed_days.clear()
+
+    def cooling_until(self, model: str, now: datetime) -> datetime | None:
+        """When the slot's cooldown ends, or None if it is not cooling."""
+        usage = self.models.get(model)
+        if usage is None or usage.cooldown_until is None or usage.cooldown_until <= now:
+            return None
+        return usage.cooldown_until
+
+    def set_cooldown(self, model: str, until: datetime) -> None:
+        self._model(model).cooldown_until = until
+
+    def clear_cooldown(self, model: str) -> None:
+        if model in self.models:
+            self.models[model].cooldown_until = None
 
     def mark_exhausted(self, model: str, day: str) -> None:
         usage = self._model(model)
@@ -424,6 +474,15 @@ def classify_gemini_error(error: BaseException) -> GeminiFailure:
     return GeminiFailure.OTHER
 
 
+def is_overloaded(error: BaseException) -> bool:
+    """503 / UNAVAILABLE: the model itself is overloaded (the only failure that
+    cools a slot down)."""
+    return (
+        getattr(error, "code", None) == 503
+        or str(getattr(error, "status", "") or "").upper() == "UNAVAILABLE"
+    )
+
+
 def is_key_level_error(error: BaseException) -> bool:
     """True if a Gemini failure says the API KEY / project itself is unusable
     (HTTP 401, API_KEY_INVALID, SERVICE_DISABLED, "API has not been used"):
@@ -463,6 +522,12 @@ class RunFlags:
     # Why Gemini is switched off, if the caller did it on purpose (e.g.
     # "budget"); recorded as `fell_back_reason`. None = "gemini_unavailable".
     gemini_off_reason: str | None = None
+    # Videos whose Gemini request timed out, carried across the calls of a tick.
+    timed_out: set[str] = field(default_factory=set)
+    # No new video starts on Gemini after this time; None = no cutoff.
+    start_cutoff: datetime | None = None
+    # Extra per-slot request ceilings for this call (the final-window reserve).
+    slot_caps: dict[str, int] = field(default_factory=dict)
 
 
 class BudgetExhaustedError(Exception):
@@ -550,16 +615,71 @@ def _remaining(usage: GeminiUsageFile, model: str, limits: Mapping[str, int], da
 
 
 def choose_model(
-    usage: GeminiUsageFile, limits: Mapping[str, int], day: str, cost: int, skip: Sequence[str] = ()
+    usage: GeminiUsageFile,
+    limits: Mapping[str, int],
+    day: str,
+    cost: int,
+    skip: Sequence[str] = (),
+    *,
+    now: datetime,
 ) -> str | None:
-    """The first configured model (in config order) whose remaining budget
-    covers `cost` whole requests, or None."""
+    """The first configured model (in config order) that is not cooling down
+    and whose remaining budget covers `cost` whole requests, or None."""
     for model in limits:
-        if model in skip:
+        if model in skip or usage.cooling_until(model, now) is not None:
             continue
         if _remaining(usage, model, limits, day) >= cost:
             return model
     return None
+
+
+def cooldown_wait(
+    usage: GeminiUsageFile,
+    limits: Mapping[str, int],
+    day: str,
+    cost: int,
+    skip: Sequence[str] = (),
+    *,
+    now: datetime,
+) -> datetime | None:
+    """The earliest end of cooldown among slots that could otherwise take a
+    `cost`-request video, or None when cooldown is not what is in the way."""
+    return min(
+        (
+            until
+            for model in limits
+            if model not in skip
+            and _remaining(usage, model, limits, day) >= cost
+            and (until := usage.cooling_until(model, now)) is not None
+        ),
+        default=None,
+    )
+
+
+def is_split_budget(
+    usage: GeminiUsageFile,
+    limits: Mapping[str, int],
+    day: str,
+    cost: int,
+    skip: Sequence[str] = (),
+) -> bool:
+    """True when the slots together have `cost` requests left but no single one
+    does (a video is read on one slot only)."""
+    left = [_remaining(usage, m, limits, day) for m in limits if m not in skip]
+    return bool(left) and max(left) < cost <= sum(left)
+
+
+def quota_wait_label() -> str:
+    return QUOTA_WAIT_FREE if free_only_enabled() else QUOTA_WAIT_PAID
+
+
+def is_near_deadline(deadline: datetime | None, now: datetime) -> bool:
+    hours = hours_to(deadline, now)
+    return hours is not None and hours <= NEAR_DEADLINE_HOURS
+
+
+def cooldown_for(deadline: datetime | None, now: datetime) -> timedelta:
+    return SLOT_COOLDOWN_NEAR_DEADLINE if is_near_deadline(deadline, now) else SLOT_COOLDOWN
 
 
 def no_gemini_reason(
@@ -652,6 +772,9 @@ class _Harvester:
         captions_blocked: bool = False,
         caption_calls: int = 0,
         gemini_off_reason: str | None = None,
+        timed_out: set[str] | None = None,
+        start_cutoff: datetime | None = None,
+        slot_caps: Mapping[str, int] | None = None,
     ) -> None:
         self.gemini_off_reason = gemini_off_reason
         self.gameweek = gameweek
@@ -672,9 +795,20 @@ class _Harvester:
         self.captions_blocked = captions_blocked
         self.caption_calls = caption_calls
         self.requests_this_run = 0
-        self.limits = config.gemini_daily_limits
+        caps = slot_caps or {}
+        self.limits = {m: min(n, caps.get(m, n)) for m, n in config.gemini_daily_limits.items()}
+        self.timed_out = timed_out if timed_out is not None else set()
+        self.start_cutoff = start_cutoff
+        # Videos with a definite error this run -> Pacific day it was sent.
+        self.definite_errors: dict[str, str] = {}
+        # Videos a PAID slot gave a non-transient error for: final at once.
+        self.paid_final: set[str] = set()
         self.usage = load_usage(config.state_dir)
         self.gemini_available = gemini_available
+        # Videos for which some slot failed transiently during this run.
+        self.transient_videos: set[str] = set()
+        # Videos for which some slot returned 503 during this run.
+        self.overloaded_videos: set[str] = set()
         # Slots whose key a key-level error already took out. With several
         # slots, a dead one is skipped for the rest of the Pacific day (also
         # across runs: autopilot builds a harvester per video) while the
@@ -742,6 +876,7 @@ class _Harvester:
                 vs.retry_after = None
                 vs.last_error = None
                 vs.transient_failures = 0
+                vs.overload_failures = 0
                 dirty = True
             pending.append(target)
         if dirty:
@@ -767,16 +902,94 @@ class _Harvester:
             self._use_captions(target, REASON_GEMINI_ERROR)
             return
         cost = request_cost(target.video.duration_seconds)
+        if cost is not None:
+            cut = self.start_cutoff is not None and self.now() >= self.start_cutoff
+            if cut or self._paused():
+                why = "tick running too long" if cut else "repeated timeouts"
+                vs.last_error = f"{GEMINI_PAUSED_PREFIX} ({why}); left pending"
+                self._save()
+                return
+        self._try_slots(target, vs, day, cost)
+        self._count_error_run(target, vs)
+
+    def _paused(self) -> bool:
+        return len(self.timed_out) >= MAX_TIMED_OUT_VIDEOS
+
+    def _overloaded(self, video_id: str, video: VideoRef | None) -> bool:
+        """True if a 503 hit this video in this run, or a slot that could take
+        it is cooling down."""
+        if video_id in self.overloaded_videos:
+            return True
+        cost = request_cost(video.duration_seconds) if video else None
+        now = self.now()
+        return (
+            cost is not None
+            and cooldown_wait(
+                self.usage, self.limits, quota_day(now), cost, [*self.dead_slots], now=now
+            )
+            is not None
+        )
+
+    def _count_error_run(self, target: CreatorTarget, vs: VideoState) -> None:
+        """After the second run in a day with a definite error, stop sending
+        this video to Gemini for the day, however the other slots fared."""
+        assert target.video is not None
+        day = self.definite_errors.pop(vs.video_id, None)
+        if day is None or vs.status == "ok" or vs.gemini_error_day == day:
+            return
+        if self._overloaded(vs.video_id, target.video):
+            return  # the other slot could not give its verdict yet
+        if vs.error_runs_day != day:
+            vs.error_runs_day, vs.error_runs = day, 0
+        vs.error_runs += 1
+        if vs.error_runs < MAX_ERROR_RUNS_PER_DAY:
+            self._save()
+            return
+        vs.gemini_error_day = day
+        vs.retry_after = None
+        self._use_captions(target, REASON_GEMINI_ERROR)
+
+    def _try_slots(self, target: CreatorTarget, vs: VideoState, day: str, cost: int | None) -> None:
         tried: list[str] = []
         while True:
             model = (
-                choose_model(self.usage, self.limits, day, cost, [*tried, *self.dead_slots])
+                choose_model(
+                    self.usage,
+                    self.limits,
+                    day,
+                    cost,
+                    [*tried, *self.dead_slots],
+                    now=self.now(),
+                )
                 if cost is not None
                 else None
             )
             if model is None:
                 if self.allowance_hit:
                     return  # the caller's request cap, not a Gemini problem: stay pending
+                if cost is not None:
+                    until = cooldown_wait(
+                        self.usage, self.limits, day, cost, [*self.dead_slots], now=self.now()
+                    )
+                    retryable = vs.video_id not in self.paid_final
+                    if retryable and (
+                        vs.video_id in self.transient_videos or (tried and until is not None)
+                    ):
+                        # Capacity trouble, not this video: retry, no captions.
+                        self._retry_after_transient(vs, target.video)
+                        return
+                    if retryable and until is not None:
+                        # Only cooldown is in the way: no captions, stay pending.
+                        vs.last_error = (
+                            f"{COOLDOWN_WAIT_PREFIX} until "
+                            f"{until.isoformat(timespec='minutes')}; left pending"
+                        )
+                        self._save()
+                        return
+                    if is_split_budget(self.usage, self.limits, day, cost, [*self.dead_slots]):
+                        vs.last_error = quota_wait_label()
+                        self._save()
+                        return
                 reason = no_gemini_reason(self.usage, self.limits, day, cost)
                 self._use_captions(target, reason)
                 return
@@ -791,8 +1004,31 @@ class _Harvester:
                 self._use_captions(target, REASON_GEMINI_ERROR)
             return
 
+    def _retry_after_transient(self, vs: VideoState, video: VideoRef | None) -> None:
+        """Escalating per-video backoff, capped near the deadline."""
+        vs.transient_failures += 1
+        delay = RETRY_BACKOFF[min(vs.transient_failures, len(RETRY_BACKOFF)) - 1]
+        now = self.now()
+        overload = self._overloaded(vs.video_id, video)
+        if overload:
+            vs.overload_failures += 1
+        others = vs.transient_failures - vs.overload_failures
+        if (overload or others <= NEAR_DEADLINE_CAPPED_FAILURES) and is_near_deadline(
+            self.deadline, now
+        ):
+            delay = min(delay, RETRY_BACKOFF_NEAR_DEADLINE_CAP)
+        vs.retry_after = now + delay
+        self._save()
+
+    def _awaiting_capacity(self, video_id: str, video: VideoRef | None) -> bool:
+        """True if a failure now should be retried rather than blamed on the
+        video: a slot failed transiently for it in this run, or a slot that
+        could take it is cooling down."""
+        return video_id in self.transient_videos or self._overloaded(video_id, video)
+
     def _can_hand_over(self, slot: str, duration_seconds: float | None) -> bool:
-        """True if a LATER slot is alive and has budget for this whole video."""
+        """True if a LATER slot is alive, not cooling and has budget for this
+        whole video."""
         cost = request_cost(duration_seconds)
         if cost is None:
             return False
@@ -800,7 +1036,8 @@ class _Harvester:
         later = {
             s: self.limits[s] for s in slots[slots.index(slot) + 1 :] if s not in self.dead_slots
         }
-        return choose_model(self.usage, later, quota_day(self.now()), cost) is not None
+        now = self.now()
+        return choose_model(self.usage, later, quota_day(now), cost, now=now) is not None
 
     def _try_gemini(
         self, target: CreatorTarget, model: str
@@ -847,6 +1084,16 @@ class _Harvester:
         except Exception as e:  # noqa: BLE001 - classified below; one video never kills the run
             kind = classify_gemini_error(e)
             vs.last_error = f"{model}: {kind.value}: {type(e).__name__}"
+            sent = sent_days[-1] if sent_days else quota_day(self.now())
+            if isinstance(e, TimeoutError | httpx.TimeoutException):
+                self.timed_out.add(vs.video_id)
+            if kind is GeminiFailure.TRANSIENT and is_overloaded(e):
+                self.overloaded_videos.add(vs.video_id)
+            if kind is GeminiFailure.OTHER and not is_key_level_error(e):
+                self.definite_errors[vs.video_id] = sent
+            paid = not model.endswith(FREE_SLOT_SUFFIX)
+            if paid and kind in (GeminiFailure.OTHER, GeminiFailure.RATE_DAILY):
+                self.paid_final.add(vs.video_id)
             if kind is GeminiFailure.RATE_DAILY:
                 # The day the request was SENT, not the day the 429 was handled.
                 self.usage.mark_exhausted(
@@ -856,9 +1103,16 @@ class _Harvester:
                 self._save()
                 # Another configured model may still have budget.
                 return "next_model"
+            if kind is GeminiFailure.TRANSIENT:
+                self.transient_videos.add(vs.video_id)
+                if model.endswith(FREE_SLOT_SUFFIX) and is_overloaded(e):
+                    now = self.now()
+                    self.usage.set_cooldown(model, now + cooldown_for(self.deadline, now))
+                    self._save_usage()
             if (
                 model.endswith(FREE_SLOT_SUFFIX)
                 and not is_key_level_error(e)  # handled (slot marked dead) below
+                and not self._paused()
                 and self._can_hand_over(model, target.video.duration_seconds)
             ):
                 # The free project itself may be the problem (busy 503s,
@@ -881,23 +1135,26 @@ class _Harvester:
                         return "next_model"
                     # Every key is dead: every other video would fail the same way.
                     self.gemini_available = False
+                elif not paid and self._awaiting_capacity(vs.video_id, target.video):
+                    self._retry_after_transient(vs, target.video)
+                    return "retry_later"
                 # Either way this video is not retried on Gemini today (so it
                 # cannot re-trigger a switch-off every run). Day = when SENT.
                 vs.gemini_error_day = sent_days[-1] if sent_days else quota_day(self.now())
                 self._save()
                 return "error"
             if kind is GeminiFailure.TRANSIENT:
-                vs.transient_failures += 1
-                step = min(vs.transient_failures, len(RETRY_BACKOFF)) - 1
+                self._retry_after_transient(vs, target.video)
             else:  # a per-minute 429 that repeated after its sleep
-                step = 0
-            vs.retry_after = self.now() + RETRY_BACKOFF[step]
-            self._save()
+                vs.retry_after = self.now() + RETRY_BACKOFF[0]
+                self._save()
             return "retry_later"
 
         save_transcript(transcript, dir=self.config.transcript_dir)
-        if self.usage.models.get(model) and self.usage.models[model].key_failed_days:
+        slot_usage = self.usage.models.get(model)
+        if slot_usage and (slot_usage.key_failed_days or slot_usage.cooldown_until):
             self.usage.clear_key_failed(model)  # the key works again
+            self.usage.clear_cooldown(model)
             self._save_usage()
         vs.status = "ok"
         vs.source = transcript.source
@@ -1127,6 +1384,9 @@ def run_harvest(
             captions_blocked=flags.captions_blocked,
             caption_calls=flags.caption_calls,
             gemini_off_reason=flags.gemini_off_reason,
+            timed_out=flags.timed_out,
+            start_cutoff=flags.start_cutoff,
+            slot_caps=flags.slot_caps,
         )
         try:
             harvester.run()
@@ -1176,9 +1436,27 @@ def plan_harvest(
             continue
         cost = request_cost(target.video.duration_seconds)
         model = (
-            choose_model(usage, config.gemini_daily_limits, day, cost) if cost is not None else None
+            choose_model(usage, config.gemini_daily_limits, day, cost, now=current)
+            if cost is not None
+            else None
         )
         if model is None:
+            if cost is not None:
+                until = cooldown_wait(usage, config.gemini_daily_limits, day, cost, now=current)
+                if until is not None:
+                    planned[vid] = (
+                        f"waiting ({COOLDOWN_WAIT_PREFIX} until "
+                        f"{until.isoformat(timespec='minutes')})"
+                        + (
+                            "; captions at backstop"
+                            if in_backstop(deadline, current, config.backstop_hours)
+                            else ""
+                        )
+                    )
+                    continue
+                if is_split_budget(usage, config.gemini_daily_limits, day, cost):
+                    planned[vid] = f"waiting ({quota_wait_label()})"
+                    continue
             reason = no_gemini_reason(usage, config.gemini_daily_limits, day, cost)
             planned[vid] = f"captions ({reason})"
             continue
