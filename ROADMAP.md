@@ -67,7 +67,7 @@ prepaid balance after big runs.
   is now the primary route, captions the backstop.
 - **The 3-hourly CronCreate scan loop failed** to run reliably after GW13 and
   was deleted. Scheduling belongs in the AWS autopilot (M2, `docs/autopilot-spec.md`,
-  still unbuilt).
+  now deployed and running hourly).
 - **`autopilot` CLI only has `tick`;** `status` lives in `ingest.status`, harvest in
   `ingest.harvest`.
 
@@ -595,10 +595,12 @@ north star). This is the ordered work list; tick here as things land.
       reliably; the weights were computed as if all 18 would.
 
 
-## Cloud autopilot BUILT, not yet deployed (2026-12-19)
+## Cloud autopilot DEPLOYED, running hourly (built 2026-12-19)
 S3 state sync + conditional lock + forced free-only Gemini (`ingest/cloud_sync.py`, `cloud_tick.py`),
 laptop tools (`ingest/cloud_state.py`: seed/pull/push/topup/report/export-ledger), Fargate image +
 CDK stack `FplOracleAutopilot` (schedule defaults DISABLED via the `ScheduleState` parameter).
+Deployed in AWS with an hourly EventBridge rule and the free Gemini key only; commit `6ab905e` (free
+fallback model, 503 cooldown) was deployed 2026-12-24 UTC.
 Each piece was reviewed 3+ times by independent Opus agents. Known minor gaps: `last_tick.json`
 records the tick's own exit code, not the final one (3/5/6 show as healthy in `report`); a
 `topup --dry-run` that merges records the merged ledger as synced; a skipped row with no
