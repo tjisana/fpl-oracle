@@ -286,6 +286,10 @@ issues, all fixed and tested. The ones worth remembering:
   per (creator, player), a player he had just dropped kept his full-strength earlier vote.
   The rerun's whole purpose, inverted. Fixed by `pipeline._latest_per_creator` (newest
   video per creator wins; superseded files recorded in the run record, never deleted).
+  *Superseded 2026-12-25 (owner decision): one vote per creator across ALL their videos, latest
+  view wins. `pipeline._videos_per_creator` picks the videos (newest, plus older ones naming the
+  same gameweek) and `pipeline._latest_view` settles players, armband and chip plans; extraction
+  now reads every qualifying video whose transcript is on disk.*
 - **Extraction could fail for every creator and still report success**, after which the
   solve ran on yesterday's extractions and produced a normal-looking squad. `run_extraction`
   now returns an `ExtractionRunSummary`; zero successes is fatal, below half warns.

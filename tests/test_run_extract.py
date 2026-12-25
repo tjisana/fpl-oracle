@@ -815,3 +815,87 @@ class TestResolveTranscriptSaves:
         _video_out, transcript, _blocked = run_extract._resolve_transcript([video], "andy")
 
         assert transcript == cached
+
+
+class TestRunExtractionAllVideos:
+    """Every qualifying video with a transcript on disk is extracted."""
+
+    def _setup(self, monkeypatch, db, cached: set[str]) -> list[str]:
+        videos = [_video_info("fri"), _video_info("tue"), _video_info("mon")]
+        selection = VideoSelection(
+            creator=_creator_fixture("andy"), video=videos[0], candidates=videos, error=None
+        )
+        monkeypatch.setattr(run_extract, "select_videos", _fake_select_videos([selection]))
+        monkeypatch.setattr(
+            run_extract,
+            "load_transcript",
+            lambda video_id: _transcript_fixture(video_id) if video_id in cached else None,
+        )
+
+        def boom(*a, **k):
+            raise AssertionError("no transcript may be fetched")
+
+        monkeypatch.setattr(run_extract, "fetch_transcript_from", boom)
+        calls: list[str] = []
+
+        def fake_extract_picks(*, creator_id, video_id, **kwargs):
+            calls.append(video_id)
+            return _resolved_extraction(creator_id, video_id)
+
+        monkeypatch.setattr(run_extract, "extract_picks", fake_extract_picks)
+        monkeypatch.setattr(PlayerDB, "load", classmethod(lambda cls, force_refresh=False: db))
+        return calls
+
+    def test_extracts_each_cached_video_and_counts_one_creator(
+        self, monkeypatch, tmp_path, db
+    ) -> None:
+        calls = self._setup(monkeypatch, db, {"fri", "tue"})
+
+        summary = run_extract.run_extraction(
+            gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True
+        )
+
+        assert calls == ["fri", "tue"]
+        assert summary.succeeded == 1
+        assert (tmp_path / "tue.json").exists()
+        assert not (tmp_path / "mon.json").exists()
+
+    def test_cached_only_falls_back_to_an_older_cached_video(
+        self, monkeypatch, tmp_path, db
+    ) -> None:
+        calls = self._setup(monkeypatch, db, {"mon"})
+
+        summary = run_extract.run_extraction(
+            gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True
+        )
+
+        assert calls == ["mon"]
+        assert summary.succeeded == 1
+        assert summary.failures == []
+
+    def test_second_run_pays_for_nothing(self, monkeypatch, tmp_path, db) -> None:
+        calls = self._setup(monkeypatch, db, {"fri", "tue"})
+        for _ in range(2):
+            run_extract.run_extraction(
+                gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True
+            )
+
+        assert calls == ["fri", "tue"]
+
+    def test_a_failed_newest_video_is_not_paid_for_twice(self, monkeypatch, tmp_path, db) -> None:
+        self._setup(monkeypatch, db, {"fri", "tue"})
+        calls: list[str] = []
+
+        def failing_extract(*, creator_id, video_id, **kwargs):
+            calls.append(video_id)
+            if video_id == "fri":
+                raise run_extract.ExtractionError("bad output")
+            return _resolved_extraction(creator_id, video_id)
+
+        monkeypatch.setattr(run_extract, "extract_picks", failing_extract)
+
+        run_extract.run_extraction(
+            gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True
+        )
+
+        assert calls == ["fri", "tue"]

@@ -46,7 +46,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
@@ -54,8 +54,8 @@ from pydantic import BaseModel, Field, ValidationError
 from fpl_oracle.consensus.captaincy import CaptaincyElection, elect, required_options
 from fpl_oracle.consensus.chips import ChipConsensus, summarize_chip_plans
 from fpl_oracle.consensus.scoring import PlayerScore, score_picks
-from fpl_oracle.extract.run_extract import ResolvedExtraction
-from fpl_oracle.extract.schemas import PickAction, SquadContext
+from fpl_oracle.extract.run_extract import PickResolution, ResolvedExtraction
+from fpl_oracle.extract.schemas import Chip, Pick, PickAction, SquadContext
 from fpl_oracle.fpl import client as fpl_client
 from fpl_oracle.fpl.availability import Availability, AvailabilityVerdict, filter_squad_candidates
 from fpl_oracle.fpl.client import CACHE_DIR, LeagueStanding
@@ -255,8 +255,8 @@ class RunRecord(BaseModel):
     superseded_inputs: list[ExtractionInput] = Field(
         default_factory=list,
         description=(
-            "extraction files on disk that were NOT used: an older video from a creator who "
-            "has since posted a newer one (see `_latest_per_creator`). Recorded, not deleted."
+            "extraction files on disk that were NOT used: a creator's older video that is not "
+            "clearly about this gameweek (see `_videos_per_creator`). Recorded, not deleted."
         ),
     )
     creator_weights: dict[str, float] = Field(description="weights actually used this run")
@@ -551,8 +551,8 @@ def _load_extractions(
     about `gameweek`. Returns `(loaded, wrong_gameweek)`.
 
     THE GAMEWEEK FILTER IS NOT OPTIONAL HYGIENE. `data/extractions/` is
-    append-only and keyed by video_id, and `_latest_per_creator` dedupes
-    only by publish date — it has no notion of which gameweek a pick was
+    append-only and keyed by video_id, and `_videos_per_creator` dedupes
+    only by video recency — it has no notion of which gameweek a pick was
     about. So a creator who posted a GW1 team but no GW2 video keeps
     voting, with last week's squad, forever. On the GW2 run that was two
     real creators (fpl-family, fpl-hints) casting stale GW1 votes into the
@@ -595,64 +595,127 @@ def _load_extractions(
     return loaded, wrong_gameweek
 
 
-def _latest_per_creator(
-    loaded: list[tuple[Path, bytes, ResolvedExtraction]],
-) -> tuple[
-    list[tuple[Path, bytes, ResolvedExtraction]], list[tuple[Path, bytes, ResolvedExtraction]]
-]:
-    """Keep ONE extraction per creator — the most recently published — and
-    return `(kept, superseded)`.
+type LoadedExtraction = tuple[Path, bytes, ResolvedExtraction]
 
-    `data/extractions/` is keyed by video_id and is append-only: a
-    re-extraction writes a NEW file and never removes the old one. Without
-    this, a creator who posts "MY FINAL GW1 TEAM" on deadline morning is
-    loaded twice, and because `_build_picks` fans picks in by CREATOR, the
-    two videos merge into one ballot. The old opinions do not lose to the
-    new ones — `score_picks` keeps the strongest vote per (creator,
-    player), so a player he has just DROPPED keeps his full-strength
-    earlier vote, and `elect` would count him as a voter for his old
-    captain and his new one at once. The creator's latest video is his
-    final word, which is exactly the rule extraction already applies
-    WITHIN a video ("the creator's FINAL stated position only").
+_ARMBAND = (PickAction.CAPTAIN, PickAction.VICE)
+# A later mention that keeps an older armband on that player alive.
+_STILL_BACKED = (PickAction.SQUAD_INCLUDE, PickAction.TRANSFER_IN, *_ARMBAND)
+# Older videos beyond this are another season's (or a mislabelled file), even
+# when their gameweek number matches. Wide enough for an international break.
+_MAX_VIDEO_AGE = timedelta(days=21)
 
-    Superseded files are returned, not deleted — they stay on disk and are
-    recorded in the `RunRecord` so the audit trail shows what was set
-    aside and why. Ties on `published_at` (same-day reposts with identical
-    timestamps) break on video_id, purely for determinism.
+
+def _videos_per_creator(
+    loaded: list[LoadedExtraction], gameweek: int | None
+) -> tuple[list[LoadedExtraction], list[LoadedExtraction]]:
+    """Choose which of a creator's videos count, as `(kept, set_aside)`.
+
+    A creator's newest video always counts. An older one counts only if it
+    says it is about the same gameweek (`gameweek`, or the newest video's
+    when `gameweek` is None). `data/extractions/` is append-only, so an older
+    file with no stated gameweek may be weeks old and is set aside.
     """
-    best: dict[str, tuple[Path, bytes, ResolvedExtraction]] = {}
-    superseded: list[tuple[Path, bytes, ResolvedExtraction]] = []
-
-    def _rank(item: tuple[Path, bytes, ResolvedExtraction]) -> tuple[datetime, str]:
-        return (item[2].extraction.published_at, item[2].extraction.video_id)
-
+    newest: dict[str, LoadedExtraction] = {}
     for item in loaded:
         creator_id = item[2].extraction.creator_id
-        incumbent = best.get(creator_id)
-        if incumbent is None:
-            best[creator_id] = item
-            continue
-        if _rank(item) > _rank(incumbent):
-            best[creator_id] = item
-            superseded.append(incumbent)
-        else:
-            superseded.append(item)
+        incumbent = newest.get(creator_id)
+        if incumbent is None or _recency(item) > _recency(incumbent):
+            newest[creator_id] = item
 
-    for _path, _raw, resolved in superseded:
-        logger.info(
-            "pipeline: superseded extraction for %s — video %s (published %s) is not the "
-            "creator's latest",
-            resolved.extraction.creator_id,
-            resolved.extraction.video_id,
-            resolved.extraction.published_at.date(),
+    kept: list[LoadedExtraction] = []
+    set_aside: list[LoadedExtraction] = []
+    for item in loaded:
+        top = newest[item[2].extraction.creator_id]
+        target = gameweek if gameweek is not None else top[2].extraction.gameweek
+        found = item[2].extraction.gameweek
+        recent = _recency(top)[0] - _recency(item)[0] <= _MAX_VIDEO_AGE
+        if item is top or (found is not None and found == target and recent):
+            kept.append(item)
+        else:
+            set_aside.append(item)
+            logger.info(
+                "pipeline: set aside %s video %s - older, and not clearly about this gameweek",
+                item[2].extraction.creator_id,
+                item[2].extraction.video_id,
+            )
+    return kept, set_aside
+
+
+def _recency(item: LoadedExtraction) -> tuple[datetime, str]:
+    return (item[2].extraction.published_at, item[2].extraction.video_id)
+
+
+def _latest_view(
+    loaded: list[LoadedExtraction], *, include_free_hit: bool = True
+) -> list[LoadedExtraction]:
+    """One ballot per creator across all their videos; the latest view wins.
+
+    Returns every item, in the same order, with superseded opinions removed
+    from older videos, so each surviving pick still names the video it came
+    from:
+
+    - a player: the newest video that mentions them decides;
+    - the armband: the newest video naming a captain or vice (even one whose
+      name did not resolve) decides, and older captain or vice picks on others
+      drop to `squad_include`. Until then an older armband survives a later
+      plain mention of the player, but not a later negative one;
+    - a chip: the newest video with a plan for that chip decides.
+
+    A player a later video simply does not mention keeps the earlier view.
+    Unresolved picks supersede no player. With `include_free_hit=False` free-hit
+    picks supersede nothing either (they pass through for `_build_picks` to
+    drop and count), so a one-week draft cannot erase a lasting opinion.
+    """
+    # Actions of the newest video(s) to mention each (creator, player).
+    players_seen: dict[str, dict[int, set[PickAction]]] = defaultdict(dict)
+    armband_taken: set[str] = set()
+    chips_seen: dict[str, set[Chip]] = defaultdict(set)
+    trimmed: dict[int, ResolvedExtraction] = {}
+
+    for item in sorted(loaded, key=_recency, reverse=True):
+        resolved = item[2]
+        extraction = resolved.extraction
+        creator_id = extraction.creator_id
+        picks: list[Pick] = []
+        resolutions: list[PickResolution] = []
+        mentioned: dict[int, set[PickAction]] = defaultdict(set)
+        names_armband = False
+        by_index = {r.pick_index: r for r in resolved.resolutions}
+        for index, original in enumerate(extraction.picks):
+            pick = original
+            ignored = not include_free_hit and pick.squad_context is SquadContext.FREE_HIT
+            if not ignored:
+                is_armband = pick.action in _ARMBAND
+                names_armband = names_armband or is_armband
+                if pick.player_id is not None:
+                    later = players_seen[creator_id].get(pick.player_id)
+                    if later is not None:
+                        keeps_armband = (
+                            is_armband
+                            and creator_id not in armband_taken
+                            and later <= set(_STILL_BACKED)
+                        )
+                        if not keeps_armband:
+                            continue
+                    else:
+                        mentioned[pick.player_id].add(pick.action)
+                    if is_armband and creator_id in armband_taken:
+                        pick = pick.model_copy(update={"action": PickAction.SQUAD_INCLUDE})
+            if (resolution := by_index.get(index)) is not None:
+                resolutions.append(resolution.model_copy(update={"pick_index": len(picks)}))
+            picks.append(pick)
+        chip_plans = [p for p in extraction.chip_plans if p.chip not in chips_seen[creator_id]]
+
+        players_seen[creator_id].update(mentioned)
+        chips_seen[creator_id] |= {p.chip for p in chip_plans}
+        if names_armband:
+            armband_taken.add(creator_id)
+        trimmed[id(item)] = ResolvedExtraction(
+            extraction=extraction.model_copy(update={"picks": picks, "chip_plans": chip_plans}),
+            resolutions=resolutions,
         )
 
-    # Identity, not equality: two files could carry byte-identical content,
-    # and `in` over Pydantic models would then keep the wrong one. Order
-    # follows `loaded` (sorted by path) so the run record stays stable.
-    kept_ids = {id(item) for item in best.values()}
-    kept = [item for item in loaded if id(item) in kept_ids]
-    return kept, superseded
+    return [(item[0], item[1], trimmed[id(item)]) for item in loaded]
 
 
 def _extraction_input(path: Path, raw: bytes, resolved: ResolvedExtraction) -> ExtractionInput:
@@ -1064,10 +1127,12 @@ def run_pipeline(
     creators = registry if registry is not None else REGISTRY
 
     all_loaded, wrong_gameweek = _load_extractions(extractions_dir, gameweek)
-    loaded, superseded = _latest_per_creator(all_loaded)
+    counted, superseded = _videos_per_creator(all_loaded, gameweek)
+    loaded = _latest_view(counted)
     picks_by_creator, picks_used, picks_skipped, _ = _build_picks(loaded)
+    lasting = _latest_view(counted, include_free_hit=False)
     transfer_picks_by_creator, _, _, free_hit_excluded = _build_picks(
-        loaded, include_free_hit=False
+        lasting, include_free_hit=False
     )
     if picks_used == 0 and not allow_no_evidence:
         raise NoConsensusEvidenceError(
@@ -1175,7 +1240,7 @@ def run_pipeline(
     run_id, run_dir = _reserve_run_dir(runs_dir, _base_run_id(started_at, git))
 
     weights_used = {cid: creator_weights.get(cid, 0.0) for cid in picks_by_creator}
-    free_hit_sources = _free_hit_sources(loaded)
+    free_hit_sources = _free_hit_sources(lasting)
     record = RunRecord(
         run_id=run_id,
         started_at=started_at,

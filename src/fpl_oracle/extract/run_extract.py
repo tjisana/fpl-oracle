@@ -437,6 +437,7 @@ def _resolve_transcript(
     creator_id: str,
     source: TranscriptSource = DEFAULT_TRANSCRIPT_SOURCE,
     durations: dict[str, int] | None = None,
+    cached_only: bool = False,
 ) -> tuple[VideoInfo | None, Transcript | None, bool]:
     """Walk `candidates` newest-first and return the first (video,
     transcript) pair we can actually read, plus whether a block was hit.
@@ -457,7 +458,7 @@ def _resolve_transcript(
         cached = load_transcript(video.video_id)
         if cached is not None:
             return video, cached, blocked
-        if blocked:
+        if blocked or cached_only:
             continue  # network is off-limits; keep scanning for a cached one
         try:
             fetched = fetch_transcript_from(
@@ -555,6 +556,66 @@ class ExtractionRunSummary(BaseModel):
         return len(self.skipped)
 
 
+def _extract_video(
+    creator: Creator,
+    video: VideoInfo,
+    transcript: Transcript,
+    db: PlayerDB,
+    output_dir: Path,
+) -> ResolvedExtraction:
+    """One paid Claude extraction, resolved and written atomically: the file is
+    what the skip-if-recent guard trusts and what the pipeline votes on."""
+    extraction = extract_picks(
+        creator_id=creator.creator_id,
+        creator_name=creator.name,
+        video_id=video.video_id,
+        video_title=video.title,
+        published_at=video.published_at,
+        transcript_text=transcript.full_text,
+        channel_context=channel_context_for(creator.creator_id),
+    )
+    result = resolve_extraction(extraction, db)
+    path = output_dir / f"{video.video_id}.json"
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(result.model_dump_json(indent=2))
+    os.replace(tmp_path, path)
+    return result
+
+
+def _extract_other_videos(
+    selections: list[VideoSelection],
+    done_ids: set[str],
+    db: PlayerDB,
+    output_dir: Path,
+    force: bool,
+    extras: list[ResolvedExtraction],
+) -> None:
+    """Extract each creator's remaining qualifying videos whose transcript is
+    already on disk, appending to `extras`. Never fetches a transcript; a failure
+    costs only that video."""
+    for sel in selections:
+        creator = sel.creator
+        for video in sel.candidates:
+            if video.video_id in done_ids:
+                continue
+            reused = _reuse_existing(video, output_dir, force, creator.creator_id)
+            if reused is not None:
+                extras.append(reused)
+                continue
+            transcript = load_transcript(video.video_id)
+            if transcript is None:
+                continue
+            try:
+                extras.append(_extract_video(creator, video, transcript, db, output_dir))
+            except (ExtractionError, anthropic.APIError) as e:
+                logger.warning(
+                    "run_extract: %s — extraction of %s FAILED: %s",
+                    creator.creator_id,
+                    video.video_id,
+                    e,
+                )
+
+
 def run_extraction(
     gameweek: int,
     published_after: datetime | None,
@@ -563,12 +624,17 @@ def run_extraction(
     force_refresh: bool = False,
     force: bool = False,
     source: TranscriptSource = DEFAULT_TRANSCRIPT_SOURCE,
+    cached_only: bool = False,
 ) -> ExtractionRunSummary:
-    """Extract + resolve across all eligible creators' `gameweek` videos
-    (see `is_gameweek_video` for what qualifies, gated by
-    `published_after`). Per-video failures are non-fatal and listed in the
-    report; the returned `ExtractionRunSummary` carries the counts so a
-    caller can tell a healthy run from one where nothing worked.
+    """Extract + resolve across all eligible creators' `gameweek` videos.
+
+    Each creator's newest readable video is fetched if needed; every other
+    qualifying video whose transcript is already on disk is extracted too, and
+    the pipeline merges them into one ballot. `cached_only` fetches nothing.
+
+    See `is_gameweek_video` for what qualifies, gated by `published_after`.
+    Per-video failures are non-fatal; the returned `ExtractionRunSummary`
+    counts creators so a caller can tell a healthy run from a dead one.
 
     `force_refresh` bypasses BOTH stale caches on the deadline-morning
     path: the YouTube uploads listing (so a video posted an hour ago is
@@ -590,6 +656,8 @@ def run_extraction(
     failures: list[tuple[str, str]] = []
     skipped: list[str] = []
     blocked_creators: list[str] = []
+    extras: list[ResolvedExtraction] = []
+    attempted_ids: set[str] = set()  # never pay for one video twice in a run
     report_path = output_dir / "match_quality.md"
 
     # The report is flushed in `finally`: even if a fail-fast error escapes
@@ -625,10 +693,12 @@ def run_extraction(
                 continue
 
             durations = (
-                _durations_for(sel.candidates, creator.creator_id) if source == "gemini" else {}
+                _durations_for(sel.candidates, creator.creator_id)
+                if source == "gemini" and not cached_only
+                else {}
             )
             video, transcript, was_blocked = _resolve_transcript(
-                sel.candidates, creator.creator_id, source, durations
+                sel.candidates, creator.creator_id, source, durations, cached_only
             )
             if video is None or transcript is None:
                 reason = (
@@ -661,29 +731,13 @@ def run_extraction(
                     )
                     resolved.append(reused)
                     continue
-            extraction_path = output_dir / f"{video.video_id}.json"
-
+            attempted_ids.add(video.video_id)
             try:
-                extraction = extract_picks(
-                    creator_id=creator.creator_id,
-                    creator_name=creator.name,
-                    video_id=video.video_id,
-                    video_title=video.title,
-                    published_at=video.published_at,
-                    transcript_text=transcript.full_text,
-                    channel_context=channel_context_for(creator.creator_id),
-                )
+                r = _extract_video(creator, video, transcript, db, output_dir)
             except (ExtractionError, anthropic.APIError) as e:
                 logger.warning("run_extract: %s — extraction FAILED: %s", creator.creator_id, e)
                 failures.append((creator.creator_id, str(e)))
                 continue
-            r = resolve_extraction(extraction, db)
-            # Atomic: this file is what the skip-if-recent guard trusts and
-            # what the pipeline votes on. A half-written one is a paid call
-            # turned into a landmine.
-            tmp_path = extraction_path.with_suffix(".json.tmp")
-            tmp_path.write_text(r.model_dump_json(indent=2))
-            os.replace(tmp_path, extraction_path)
             logger.info(
                 "run_extract: %s — %d picks (%d matched) from %r",
                 creator.creator_id,
@@ -692,8 +746,10 @@ def run_extraction(
                 video.title,
             )
             resolved.append(r)
+        done = attempted_ids | {r.extraction.video_id for r in resolved}
+        _extract_other_videos(selections, done, db, output_dir, force, extras)
     finally:
-        report = render_match_quality(resolved, gameweek)
+        report = render_match_quality(resolved + extras, gameweek)
         if failures:
             report += (
                 "\n## No extraction\n\n"
@@ -770,6 +826,11 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_TRANSCRIPT_SOURCE,
         help=SOURCE_ARG_HELP,
     )
+    parser.add_argument(
+        "--cached-only",
+        action="store_true",
+        help="use only transcripts already on disk; fetch none (no Gemini requests)",
+    )
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -792,6 +853,7 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
         force_refresh=args.force_refresh,
         source=args.source,
+        cached_only=args.cached_only,
     )
     print(
         f"extracted {summary.succeeded}/{summary.attempted} creators "

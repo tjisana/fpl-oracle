@@ -36,6 +36,10 @@ from fpl_oracle.fpl.players import Player, PlayerDB, Position
 from fpl_oracle.pipeline import (
     NoConsensusEvidenceError,
     PipelineResult,
+    _build_picks,
+    _latest_view,
+    _load_extractions,
+    _videos_per_creator,
     diff_vs_previous,
     load_previous_run,
     run_pipeline,
@@ -172,14 +176,11 @@ def _chip_plan(
 
 
 class TestSupersededExtractions:
-    """`data/extractions/` is keyed by video_id and append-only: a rerun
-    writes a NEW file and never removes the old one. Since picks fan in by
-    CREATOR, an unguarded load merges a creator's old and new videos into
-    one ballot — and because scoring keeps the STRONGEST vote per (creator,
-    player), a player he has just dropped keeps his full-strength earlier
-    vote. This is the exact input the deadline rerun exists to refresh."""
+    """`data/extractions/` is append-only, so an older file with no stated
+    gameweek may be weeks old: it must not vote alongside the newest one.
+    Older videos about the same gameweek do (see TestOneVotePerCreator)."""
 
-    def test_only_the_creators_latest_video_is_used(self, tmp_path: Path) -> None:
+    def test_older_undated_video_does_not_vote(self, tmp_path: Path) -> None:
         extractions = tmp_path / "extractions"
         extractions.mkdir()
         _write_extraction(
@@ -188,6 +189,7 @@ class TestSupersededExtractions:
             "old_video",
             [_pick(1), _pick(2), _pick(3)],
             published_at=datetime(2026, 8, 1, tzinfo=UTC),
+            gameweek=None,
         )
         _write_extraction(
             extractions,
@@ -209,8 +211,7 @@ class TestSupersededExtractions:
             my_squad_fn=None,  # keep this test network-free
         )
 
-        # Only the newer video's single pick counts; players 2 and 3, dropped
-        # overnight, must not survive on the strength of the older video.
+        # Only the newer video counts: the undated one may be from weeks ago.
         assert result.record.counts.picks_used == 1
         assert [i.video_id for i in result.record.inputs] == ["new_video"]
 
@@ -218,7 +219,12 @@ class TestSupersededExtractions:
         extractions = tmp_path / "extractions"
         extractions.mkdir()
         _write_extraction(
-            extractions, "andy", "old_video", [_pick(1)], datetime(2026, 8, 1, tzinfo=UTC)
+            extractions,
+            "andy",
+            "old_video",
+            [_pick(1)],
+            datetime(2026, 8, 1, tzinfo=UTC),
+            gameweek=None,
         )
         _write_extraction(
             extractions, "andy", "new_video", [_pick(1)], datetime(2026, 8, 9, tzinfo=UTC)
@@ -1723,3 +1729,112 @@ class TestFetchMySquadSummary:
         assert result is not None
         assert result.started_event == 5
         assert "GW1" in note
+
+
+class TestOneVotePerCreator:
+    """All of a creator's videos count as one ballot; the latest view wins."""
+
+    TUE = datetime(2026, 8, 5, tzinfo=UTC)
+    FRI = datetime(2026, 8, 8, tzinfo=UTC)
+
+    def _ballot(
+        self,
+        tmp_path: Path,
+        older: list[Pick],
+        newer: list[Pick],
+        older_gw: int | None = 1,
+        *,
+        include_free_hit: bool = True,
+    ) -> list[tuple[int, str]]:
+        directory = tmp_path / "extractions"
+        directory.mkdir()
+        _write_extraction(directory, "andy", "tue", older, self.TUE, gameweek=older_gw)
+        _write_extraction(directory, "andy", "fri", newer, self.FRI, gameweek=1)
+        loaded, _ = _load_extractions(directory, 1)
+        counted, _ = _videos_per_creator(loaded, 1)
+        view = _latest_view(counted, include_free_hit=include_free_hit)
+        picks, *_rest = _build_picks(view, include_free_hit=include_free_hit)
+        return sorted((pid, action.value) for pid, action, _c in picks.get("andy", []))
+
+    def test_unmentioned_player_keeps_the_older_view(self, tmp_path: Path) -> None:
+        assert self._ballot(tmp_path, [_pick(1)], [_pick(2)]) == [
+            (1, "squad_include"),
+            (2, "squad_include"),
+        ]
+
+    def test_later_video_replaces_the_view_on_a_player(self, tmp_path: Path) -> None:
+        ballot = self._ballot(
+            tmp_path,
+            [_pick(1, PickAction.TRANSFER_IN)],
+            [_pick(1, PickAction.AVOID)],
+        )
+        assert ballot == [(1, "avoid")]
+
+    def test_new_captain_demotes_the_older_one(self, tmp_path: Path) -> None:
+        ballot = self._ballot(
+            tmp_path,
+            [_pick(1, PickAction.CAPTAIN), _pick(3, PickAction.VICE)],
+            [_pick(2, PickAction.CAPTAIN)],
+        )
+        assert ballot == [(1, "squad_include"), (2, "captain"), (3, "squad_include")]
+
+    def test_older_captain_stands_when_later_video_names_none(self, tmp_path: Path) -> None:
+        ballot = self._ballot(tmp_path, [_pick(1, PickAction.CAPTAIN)], [_pick(2)])
+        assert ballot == [(1, "captain"), (2, "squad_include")]
+
+    def test_older_video_with_no_gameweek_is_set_aside(self, tmp_path: Path) -> None:
+        ballot = self._ballot(tmp_path, [_pick(1)], [_pick(2)], older_gw=None)
+        assert ballot == [(2, "squad_include")]
+
+    def test_free_hit_draft_does_not_erase_a_lasting_view(self, tmp_path: Path) -> None:
+        lasting = _pick(1, PickAction.TRANSFER_IN)
+        draft = _pick(1, PickAction.AVOID).model_copy(
+            update={"squad_context": SquadContext.FREE_HIT}
+        )
+        ballot = self._ballot(tmp_path, [lasting], [draft], include_free_hit=False)
+        assert ballot == [(1, "transfer_in")]
+
+    def test_older_captain_survives_a_later_plain_mention(self, tmp_path: Path) -> None:
+        ballot = self._ballot(tmp_path, [_pick(1, PickAction.CAPTAIN)], [_pick(1)])
+        assert (1, "captain") in ballot
+
+    def test_later_negative_view_removes_the_older_captaincy(self, tmp_path: Path) -> None:
+        ballot = self._ballot(
+            tmp_path, [_pick(1, PickAction.CAPTAIN)], [_pick(1, PickAction.AVOID)]
+        )
+        assert ballot == [(1, "avoid")]
+
+    def test_unresolved_new_captain_still_takes_the_armband(self, tmp_path: Path) -> None:
+        ballot = self._ballot(
+            tmp_path, [_pick(1, PickAction.CAPTAIN)], [_pick(None, PickAction.CAPTAIN)]
+        )
+        assert ballot == [(1, "squad_include")]
+
+    def test_a_much_older_video_is_set_aside_despite_matching_gameweek(
+        self, tmp_path: Path
+    ) -> None:
+        directory = tmp_path / "extractions"
+        directory.mkdir()
+        _write_extraction(
+            directory, "andy", "last_season", [_pick(1)], datetime(2025, 8, 8, tzinfo=UTC)
+        )
+        _write_extraction(directory, "andy", "now", [_pick(2)], self.FRI)
+        loaded, _ = _load_extractions(directory, 1)
+        _, set_aside = _videos_per_creator(loaded, 1)
+        assert [item[2].extraction.video_id for item in set_aside] == ["last_season"]
+
+    def test_newest_video_decides_each_chip(self, tmp_path: Path) -> None:
+        directory = tmp_path / "extractions"
+        directory.mkdir()
+        for video_id, when, target in (("tue", self.TUE, 2), ("fri", self.FRI, 3)):
+            _write_extraction(
+                directory,
+                "andy",
+                video_id,
+                [_pick(1)],
+                when,
+                chip_plans=[_chip_plan(Chip.WILDCARD, target_gameweek=target)],
+            )
+        loaded, _ = _load_extractions(directory, 1)
+        plans = [p for item in _latest_view(loaded) for p in item[2].extraction.chip_plans]
+        assert [p.target_gameweek for p in plans] == [3]

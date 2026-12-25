@@ -167,9 +167,9 @@ def _dry_run_report(*, skip_ingest: bool, skip_extract: bool, nuance: bool) -> N
     else:
         print(
             "2. re-extract picks (extract.run_extract) — COSTS MONEY:\n"
-            f"   up to {len(candidates)} creators x 1 Claude extraction call each "
-            f"({len(candidates)} eligible creators registered), plus YouTube Data API "
-            "quota for the video lookups. This is the expensive stage."
+            f"   one Claude extraction call per new video with a transcript, for "
+            f"{len(candidates)} eligible creators, plus YouTube Data API quota for the "
+            "video lookups. This is the expensive stage."
         )
 
     print(
