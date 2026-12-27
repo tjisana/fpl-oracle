@@ -392,6 +392,21 @@ Three decisions in one evening, each with a reason worth keeping.
   selection does not reach (14 videos, 5.6 h), because extraction reads
   one video per creator, not the five-per-creator warm.
 
+### Claude cloud sessions (added 2026-12-26)
+Goal: run the whole project from claude.ai/code, where each session is a fresh
+clone with no `data/`, `.env` or AWS login.
+- [x] Cloud environment with the FPL hosts allowed; free Gemini key and YouTube
+      key as network secrets, FPL entry id as a variable. Each checked from a
+      cloud session.
+- [x] `infra/` stack `FplOracleCloudSession` written: one IAM user that reads
+      and saves pipeline data (owner's choice over read-only) and deletes only
+      the sync lock. Permissions and known risks: `infra/README.md`.
+- [ ] Deploy it, store its key as an AWS SigV4 secret, test one put.
+- [ ] Sync `data/extractions` and `data/runs` too (laptop-only today). Reading a
+      missing key there answers 403, so extend
+      `_ACCESS_DENIED_AS_MISSING_PREFIXES` in `ingest/cloud_sync.py`.
+- [ ] Decide where the Claude API stages (extraction, nuance) run.
+
 ### Roster status (added 2026-09-12, GW4 deadline eve)
 Four gameweeks of extractions gave the first real contribution scorecard:
 11 of 18 eligible creators delivered every week, Pras and Hints 3/4,

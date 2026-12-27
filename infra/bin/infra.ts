@@ -2,6 +2,7 @@
 import * as cdk from 'aws-cdk-lib/core';
 import { FplOracleStack } from '../lib/fpl-oracle-stack';
 import { AutopilotStack } from '../lib/autopilot-stack';
+import { CloudSessionStack } from '../lib/cloud-session-stack';
 
 const app = new cdk.App();
 new FplOracleStack(app, 'FplOracle', {
@@ -18,5 +19,12 @@ new AutopilotStack(app, 'FplOracleAutopilot', {
   env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
   alertEmail: process.env.FPL_ORACLE_ALERT_EMAIL,
   // Both required (bucket name kept out of the public repo); the stack reports an error at synth if unset.
+  dataBucketName: process.env.FPL_ORACLE_DATA_BUCKET,
+});
+
+// Third stack, same app: the limited IAM user for Claude cloud sessions.
+// Separate so that deploying it never touches the two running stacks.
+new CloudSessionStack(app, 'FplOracleCloudSession', {
+  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
   dataBucketName: process.env.FPL_ORACLE_DATA_BUCKET,
 });

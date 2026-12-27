@@ -7,12 +7,12 @@ and the day-to-day commands are documented in `../docs/daily-jobs.md`
 ```sh
 npm test          # stack assertions
 npx cdk diff FplOracle     # preview
-npx cdk deploy FplOracle   # apply (two stacks now: always name one)
+npx cdk deploy FplOracle   # apply (three stacks now: always name one)
 ```
 
 ## Autopilot stack (`FplOracleAutopilot`)
 
-**Not deployed yet.** A second stack in the same app: the hourly cloud
+A second stack in the same app: the hourly cloud
 autopilot (`docs/autopilot-spec.md`, "Cloud state sync"). It leaves the
 `FplOracle` stack untouched and imports its data bucket by name. The name is
 required in `FPL_ORACLE_DATA_BUCKET` (it is not stored in this public repo; see
@@ -96,3 +96,47 @@ Rough monthly cost (us-east-1): about 730 runs; if a typical run lasts about
 (~$0.005/h, so ~$0.05); two secrets $0.80; logs and ECR image storage a few
 cents. Total about $1.5 to $2 per month, dominated by the secrets; a longer
 average run scales only the Fargate line.
+
+## Cloud session stack (`FplOracleCloudSession`)
+
+One IAM user, `fpl-cloud-session`, that lets Claude cloud sessions
+(claude.ai/code) load and save pipeline data in the existing data bucket. It
+touches neither of the other stacks.
+
+| Prefix | Read | Write | Delete |
+|---|---|---|---|
+| `ingest_state/`, `transcripts/`, `extractions/`, `runs/` | yes | yes | no |
+| `locks/` | yes | yes | yes (releasing the sync lock) |
+| `snapshots/` | yes | no | no |
+
+It has no access to anything else: no other bucket or service, no old object
+versions, no bucket settings. The bucket is versioned, so the owner can restore
+a file that a session overwrote.
+
+A session can still disrupt the live autopilot, because they share the lock and
+the ledger. A lock left with a far-future expiry makes the hourly ticks skip
+with exit 0, which sends no alert, and the next tick builds on a bad ledger. Restoring is a manual job.
+
+`extractions/`, `runs/` and `snapshots/` are granted ahead of the code:
+`cloud_state` syncs only `ingest_state/` and `transcripts/` today.
+
+```sh
+FPL_ORACLE_DATA_BUCKET=<bucket name> npx cdk deploy FplOracleCloudSession
+```
+
+The stack does not create the access key, because CloudFormation would keep the
+secret. Create one in the IAM console and store it only as an AWS SigV4 network
+secret on the claude.ai environment: not in `.env`, the repo or a chat. Delete
+the key in the console before `cdk destroy`, or the user cannot be removed.
+
+On the claude.ai environment (not yet tested end to end):
+
+- Allow the secret for the bucket's own host only, so the key is never attached
+  to other AWS services. boto3 calls `<bucket>.s3.amazonaws.com` in us-east-1
+  and `<bucket>.s3.<region>.amazonaws.com` elsewhere.
+- Set the variables `DATA_BUCKET` and `AWS_DEFAULT_REGION`, plus placeholder
+  (not real) `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`: boto3 refuses to
+  send a request without credentials, and the proxy signs it with the real ones.
+- Test one small put first, to `locks/session-test`, then delete it (never use
+  `locks/autopilot.lock`). If its signature is rejected, try
+  `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`.
