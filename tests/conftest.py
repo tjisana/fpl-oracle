@@ -3,7 +3,7 @@
 The fast suite must pass on a clean checkout with no credentials: CI has no
 `.env`, and so does anyone who has just cloned the repo. Without this, a test
 that monkeypatches the HTTP layer but still reaches `youtube_client._api_key()`
-while building request params passes locally (a developer `.env` is present)
+while building a request passes locally (a developer `.env` is present)
 and fails in CI — which is exactly what happened to
 `TestListUploadsStopBeforeCutoff`.
 

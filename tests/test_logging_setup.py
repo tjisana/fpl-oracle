@@ -1,7 +1,7 @@
 """The secret-leak guard. This invariant has been broken three separate
 times (deadline.py, ingest/warm_cache.py, extract/run_extract.py), each
-time printing the YouTube Data API key — which travels as a URL query
-parameter — into the terminal via httpx's INFO-level request logging.
+time printing the YouTube Data API key — which then travelled as a URL query
+parameter (now a header) — into the terminal via httpx's INFO-level request logging.
 These tests exist so a fourth time fails CI instead of a deadline run."""
 
 from __future__ import annotations

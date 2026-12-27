@@ -32,6 +32,52 @@ class TestKeyRedaction:
 
 
 class TestGetRaisesRedactedError:
+    @pytest.fixture(autouse=True)
+    def _fake_key(self, monkeypatch) -> None:
+        monkeypatch.setenv("YOUTUBE_API_KEY", "HEADERSECRET")
+
+    def test_key_sent_as_header_and_never_in_url_or_error(self, monkeypatch) -> None:
+        sent: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            return httpx.Response(403, json={})
+
+        def fake_get(url: str, **kwargs) -> httpx.Response:
+            kwargs.pop("timeout")
+            with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+                return client.get(url, **kwargs)
+
+        monkeypatch.setattr(youtube_client.httpx, "get", fake_get)
+
+        with pytest.raises(youtube_client.YouTubeApiError) as exc_info:
+            youtube_client._get(f"{youtube_client.API_BASE}/channels", params={"id": "abc"})
+
+        assert sent[0].headers["X-Goog-Api-Key"] == "HEADERSECRET"
+        assert dict(sent[0].url.params) == {"id": "abc"}
+        assert "HEADERSECRET" not in str(exc_info.value)
+
+    def test_stray_whitespace_is_stripped_from_key(self, monkeypatch) -> None:
+        monkeypatch.setenv("YOUTUBE_API_KEY", " HEADERSECRET\n")
+        assert youtube_client._api_key() == "HEADERSECRET"
+
+    def test_blank_key_counts_as_missing(self, monkeypatch) -> None:
+        monkeypatch.setenv("YOUTUBE_API_KEY", " \n")
+        with pytest.raises(RuntimeError, match="not set"):
+            youtube_client._api_key()
+
+    def test_malformed_key_is_not_leaked(self, monkeypatch) -> None:
+        def fake_get(url: str, **kwargs) -> httpx.Response:
+            raise httpx.LocalProtocolError(f"Illegal header value {kwargs['headers']}")
+
+        monkeypatch.setattr(youtube_client.httpx, "get", fake_get)
+
+        with pytest.raises(youtube_client.YouTubeApiError) as exc_info:
+            youtube_client._get("https://example.test/channels", params={})
+
+        assert "HEADERSECRET" not in str(exc_info.value)
+        assert exc_info.value.__suppress_context__
+
     def test_http_error_does_not_leak_key_but_keeps_status_code(self, monkeypatch) -> None:
         url = "https://www.googleapis.com/youtube/v3/channels?id=abc&key=SECRETVALUE"
         request = httpx.Request("GET", url)

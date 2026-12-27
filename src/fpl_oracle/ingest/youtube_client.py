@@ -38,24 +38,32 @@ _ISO8601_DURATION_RE = re.compile(
 
 class YouTubeApiError(RuntimeError):
     """Raised for a non-2xx YouTube Data API response. Always constructed
-    via `_get` so the message never contains the raw `key=...` query param —
-    see that function's docstring."""
+    via `_get`, whose requests never carry the API key in the URL."""
 
 
 def _redact_key(url: str) -> str:
     """Strip a `key=...` query param's value out of `url` so it's safe to
-    put in an exception message / log line. CLAUDE.md forbids printing
-    secrets, and `httpx.HTTPStatusError`'s default message embeds the full
-    request URL, key included."""
+    put in an exception message / log line. `_get` sends the key as a header,
+    so this is a backstop: CLAUDE.md forbids printing secrets."""
     return re.sub(r"([?&]key=)[^&]*", r"\1REDACTED", url)
 
 
 def _get(url: str, params: dict) -> httpx.Response:
-    """The one place every YouTube Data API GET goes through. Wraps
-    `httpx.get` + `raise_for_status`, re-raising `httpx.HTTPStatusError` as
-    a `YouTubeApiError` whose message has the API key redacted out of the
-    URL — status code and endpoint stay visible, just not the secret."""
-    resp = httpx.get(url, params=params, timeout=15)
+    """The one place every YouTube Data API GET goes through. Sends the API
+    key as the `X-Goog-Api-Key` header, never in the URL: that keeps it out of
+    error messages, and lets a Claude cloud session's proxy supply the real
+    key (it can set headers, not query params). Wraps `httpx.get` +
+    `raise_for_status`, re-raising `httpx.HTTPStatusError` as a
+    `YouTubeApiError` with the status code and endpoint."""
+    headers = {"X-Goog-Api-Key": _api_key()}
+    try:
+        resp = httpx.get(url, params=params, headers=headers, timeout=15)
+    except httpx.LocalProtocolError:
+        # httpx quotes an illegal header value (the key) in this error, so
+        # drop the original text and its traceback chain.
+        raise YouTubeApiError(
+            "YouTube API request rejected before sending: is YOUTUBE_API_KEY malformed?"
+        ) from None
     try:
         resp.raise_for_status()
     except httpx.HTTPStatusError as e:
@@ -114,7 +122,8 @@ def _write_cache(path: Path, data: dict) -> None:
 
 def _api_key() -> str:
     load_dotenv()
-    key = os.environ.get("YOUTUBE_API_KEY")
+    # Stripped because httpx rejects a header value with stray whitespace.
+    key = os.environ.get("YOUTUBE_API_KEY", "").strip()
     if not key:
         raise RuntimeError("YOUTUBE_API_KEY not set in environment/.env")
     return key
@@ -134,7 +143,6 @@ def search_top_channel(query: str) -> ChannelMatch | None:
                 "q": query,
                 "type": "channel",
                 "maxResults": 1,
-                "key": _api_key(),
             },
         )
         cached = resp.json()
@@ -160,7 +168,6 @@ def get_channel_by_handle(handle: str) -> ChannelMatch | None:
             params={
                 "part": "snippet,statistics",
                 "forHandle": handle,
-                "key": _api_key(),
             },
         )
         cached = resp.json()
@@ -215,7 +222,6 @@ def _get_uploads_playlist_id(channel_id: str) -> str | None:
             params={
                 "part": "contentDetails",
                 "id": channel_id,
-                "key": _api_key(),
             },
         )
         cached = resp.json()
@@ -271,7 +277,6 @@ def list_recent_videos(
                 "part": "snippet,contentDetails",
                 "playlistId": playlist_id,
                 "maxResults": max_results,
-                "key": _api_key(),
             },
         )
         cached = resp.json()
@@ -340,7 +345,6 @@ def list_uploads(
                 "part": "snippet,contentDetails",
                 "playlistId": playlist_id,
                 "maxResults": min(_API_PAGE_SIZE, max_results - len(items)),
-                "key": _api_key(),
             }
             if page_token:
                 params["pageToken"] = page_token
@@ -417,7 +421,7 @@ def get_video_durations(video_ids: list[str]) -> dict[str, int]:
         batch = missing[i : i + _API_PAGE_SIZE]
         resp = _get(
             f"{API_BASE}/videos",
-            params={"part": "contentDetails", "id": ",".join(batch), "key": _api_key()},
+            params={"part": "contentDetails", "id": ",".join(batch)},
         )
         data = resp.json()
         for item in data.get("items", []):
@@ -441,7 +445,6 @@ def _get_channel_stats(channel_id: str) -> ChannelMatch | None:
             params={
                 "part": "snippet,statistics",
                 "id": channel_id,
-                "key": _api_key(),
             },
         )
         cached = resp.json()

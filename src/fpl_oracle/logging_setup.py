@@ -3,8 +3,9 @@
 Every module that wants its own `logger.info()` progress visible has to
 raise the root logger to INFO — and every one that has done so has leaked
 the YouTube Data API key, because httpx logs the full request URL at INFO
-and that API takes its key as a URL QUERY PARAMETER. It has now happened
-three times (`deadline.py`, `ingest/warm_cache.py`, `extract/run_extract.py`),
+and the key used to travel as a URL QUERY PARAMETER. (`youtube_client` now
+sends it as a header; silencing httpx stays as a second line of defence.) It
+happened three times (`deadline.py`, `ingest/warm_cache.py`, `extract/run_extract.py`),
 which is two times too many for a "remember to also silence httpx"
 convention. CLAUDE.md's rule is absolute: secrets are never printed.
 
