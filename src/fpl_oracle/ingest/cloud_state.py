@@ -8,6 +8,7 @@
     topup [--dry-run] [--force]  lock, pull, laptop tick (paid slot allowed), push, release
     report [--since-hours 24]    daily check: what the cloud discovered and harvested
     export-ledger --csv PATH [--force]   full ledger to CSV for creator-timing analysis
+    outputs [--dry-run] [--prefer local|s3]   two-way sync of extractions and runs
 
 The bucket comes from `--bucket` or the DATA_BUCKET environment variable; there
 is no built-in default. Spec: docs/autopilot-spec.md, "Daily check from the laptop".
@@ -66,6 +67,13 @@ from fpl_oracle.ingest.harvest import (
     quota_day,
 )
 from fpl_oracle.ingest.ledger import GameweekDeadline, Ledger, LedgerRow
+from fpl_oracle.ingest.output_sync import (
+    DEFAULT_BACKUP_DIR,
+    DEFAULT_RECORD_PATH,
+    OUTPUT_PAIRS,
+    Side,
+    sync_outputs,
+)
 from fpl_oracle.ingest.status import WAITING_STATUSES
 
 BUCKET_ENV_VAR = "DATA_BUCKET"
@@ -856,6 +864,48 @@ def cmd_export(
     return 0
 
 
+def cmd_outputs(
+    store: ObjectStore,
+    pairs: SyncPairs,
+    *,
+    dry_run: bool,
+    prefer: Side | None,
+    out: Console,
+    data_dir: Path | None = None,
+) -> int:
+    """0 when both sides are level, 1 when some files need a decision or a re-run."""
+    backup_dir = data_dir / DEFAULT_BACKUP_DIR.name if data_dir else DEFAULT_BACKUP_DIR
+    result = sync_outputs(
+        store,
+        pairs,
+        record_path=data_dir / DEFAULT_RECORD_PATH.name if data_dir else DEFAULT_RECORD_PATH,
+        backup_dir=backup_dir,
+        prefer=prefer,
+        dry_run=dry_run,
+    )
+    out.print(
+        f"outputs{' (dry run)' if dry_run else ''}: {len(result.uploaded)} up, "
+        f"{len(result.downloaded)} down, {result.unchanged} unchanged"
+    )
+    if result.latest_run:
+        out.print(f"latest run is now {result.latest_run}")
+    if result.replaced:
+        out.print(f"{len(result.replaced)} replaced local file(s) kept in {backup_dir}/")
+    if result.conflicts:
+        out.print(
+            f"!!! {len(result.conflicts)} file(s) changed on BOTH sides; left alone: "
+            f"{', '.join(result.conflicts)}. To settle all of them, re-run with --prefer local "
+            "(keep this machine's copies) or --prefer s3 (keep the bucket's). !!!",
+            style="bold red",
+        )
+    if result.raced:
+        out.print(
+            f"{len(result.raced)} file(s) changed during the sync; run it again.",
+            style="red",
+        )
+    return 0 if result.ok else 1
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -882,6 +932,15 @@ def _parser() -> argparse.ArgumentParser:
     exp = sub.add_parser("export-ledger", help="dump the full ledger to CSV")
     exp.add_argument("--csv", required=True, type=Path)
     exp.add_argument("--force", action="store_true")
+    outs = sub.add_parser("outputs", help="two-way sync of data/extractions and data/runs")
+    outs.add_argument("--dry-run", action="store_true")
+    outs.add_argument(
+        "--prefer",
+        choices=("local", "s3"),
+        default=None,
+        help="for EVERY file changed on both sides, keep this machine's copy (local) or the "
+        "bucket's (s3); default: report and leave both",
+    )
     return parser
 
 
@@ -897,6 +956,8 @@ def run(
     result_provider: Callable[[], object | None] | None = None,
     lock: S3Lock | None = None,
     heartbeat_interval: float | None = None,
+    output_pairs: SyncPairs = OUTPUT_PAIRS,
+    output_data_dir: Path | None = None,
 ) -> int:
     args = _parser().parse_args(argv)
     out = console or Console()
@@ -938,6 +999,15 @@ def run(
                     out=out,
                     now=now or datetime.now(UTC),
                     deadlines_loader=deadlines_loader,
+                )
+            case "outputs":
+                return cmd_outputs(
+                    store,
+                    output_pairs,
+                    dry_run=args.dry_run,
+                    prefer=args.prefer,
+                    out=out,
+                    data_dir=output_data_dir,
                 )
             case _:
                 return cmd_export(

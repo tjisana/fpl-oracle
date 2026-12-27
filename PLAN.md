@@ -401,10 +401,11 @@ clone with no `data/`, `.env` or AWS login.
 - [x] `infra/` stack `FplOracleCloudSession` written: one IAM user that reads
       and saves pipeline data (owner's choice over read-only) and deletes only
       the sync lock. Permissions and known risks: `infra/README.md`.
-- [ ] Deploy it, store its key as an AWS SigV4 secret, test one put.
-- [ ] Sync `data/extractions` and `data/runs` too (laptop-only today). Reading a
-      missing key there answers 403, so extend
-      `_ACCESS_DENIED_AS_MISSING_PREFIXES` in `ingest/cloud_sync.py`.
+- [x] Deployed; its key is an AWS SigV4 secret. List, read, save and delete all
+      worked from a cloud session.
+- [x] `cloud_state outputs` (`ingest/output_sync.py`): two-way sync of
+      `data/extractions` and `data/runs`. A file changed on both sides is
+      reported, never overwritten; `latest.json` is derived, not synced.
 - [ ] Decide where the Claude API stages (extraction, nuance) run.
 
 ### Roster status (added 2026-09-12, GW4 deadline eve)

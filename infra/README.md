@@ -117,8 +117,12 @@ A session can still disrupt the live autopilot, because they share the lock and
 the ledger. A lock left with a far-future expiry makes the hourly ticks skip
 with exit 0, which sends no alert, and the next tick builds on a bad ledger. Restoring is a manual job.
 
-`extractions/`, `runs/` and `snapshots/` are granted ahead of the code:
-`cloud_state` syncs only `ingest_state/` and `transcripts/` today.
+Sessions load and save with `python -m fpl_oracle.ingest.cloud_state`:
+`pull`/`push` for `ingest_state/` and `transcripts/`, `outputs` for
+`extractions/` and `runs/`. Run `pull` and
+`outputs` before extracting anything: extraction skips only videos whose file is on disk, so a
+fresh session would otherwise pay again for videos already in the bucket.
+Nothing reads `snapshots/` through this user yet.
 
 ```sh
 FPL_ORACLE_DATA_BUCKET=<bucket name> npx cdk deploy FplOracleCloudSession
@@ -129,7 +133,7 @@ secret. Create one in the IAM console and store it only as an AWS SigV4 network
 secret on the claude.ai environment: not in `.env`, the repo or a chat. Delete
 the key in the console before `cdk destroy`, or the user cannot be removed.
 
-On the claude.ai environment (not yet tested end to end):
+On the claude.ai environment (tested end to end 2026-12-26):
 
 - Allow the secret for the bucket's own host only, so the key is never attached
   to other AWS services. boto3 calls `<bucket>.s3.amazonaws.com` in us-east-1
