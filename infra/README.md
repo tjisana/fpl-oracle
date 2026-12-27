@@ -7,7 +7,7 @@ and the day-to-day commands are documented in `../docs/daily-jobs.md`
 ```sh
 npm test          # stack assertions
 npx cdk diff FplOracle     # preview
-npx cdk deploy FplOracle   # apply (three stacks now: always name one)
+npx cdk deploy FplOracle   # apply (four stacks now: always name one)
 ```
 
 ## Autopilot stack (`FplOracleAutopilot`)
@@ -96,6 +96,34 @@ Rough monthly cost (us-east-1): about 730 runs; if a typical run lasts about
 (~$0.005/h, so ~$0.05); two secrets $0.80; logs and ECR image storage a few
 cents. Total about $1.5 to $2 per month, dominated by the secrets; a longer
 average run scales only the Fargate line.
+
+## Picks stack (`FplOraclePicks`)
+
+The hourly **paid** job, `python -m fpl_oracle.cloud_picks`. It extracts picks
+from transcripts the autopilot harvested, re-solves the squad, and adds the
+nuance pass in the last 24 hours before a deadline. Results go to
+`extractions/` and `runs/`; load them with `cloud_state outputs`.
+
+Same shape as the autopilot stack (same image, Fargate size, schedule parameter
+and alert rules), but separate, so the autopilot never holds a paid key. It can
+write only `extractions/`, `runs/`, `picks_state/` and its own lock, and only
+reads `transcripts/`.
+
+Spend limits are in the job: 30 extractions or nuance passes per UTC day (each up
+to 3 billed requests) and 2 tries per video, counted in `picks_state/state.json`. Set a monthly limit on the key's workspace
+in the Claude Console too. Exit codes: 1 error, nuance failed or every extraction failed, 2 bad
+config, 4 killed after 90 minutes, 6 no channel could be listed.
+
+```sh
+FPL_ORACLE_DATA_BUCKET=<bucket name> FPL_ORACLE_ALERT_EMAIL=you@example.com \
+FPL_ORACLE_ENTRY_ID=<FPL entry id> npx cdk deploy FplOraclePicks
+# ...overwrite REPLACE_ME in the secret fpl-oracle/claude-key and confirm the
+# alert email, then run the same command with:
+#   --parameters FplOraclePicks:ScheduleState=ENABLED
+```
+
+All three variables are required on every deploy. The secret follows the same
+rules as the autopilot's: never rename `ClaudeKey` or edit its properties.
 
 ## Cloud session stack (`FplOracleCloudSession`)
 

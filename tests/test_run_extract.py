@@ -899,3 +899,70 @@ class TestRunExtractionAllVideos:
         )
 
         assert calls == ["fri", "tue"]
+
+    def test_the_gate_is_asked_before_each_paid_call_and_never_for_reuse(
+        self, monkeypatch, tmp_path, db
+    ) -> None:
+        calls = self._setup(monkeypatch, db, {"fri", "tue", "mon"})
+        gate = _FakeGate(refuse={"tue"})
+
+        summary = run_extract.run_extraction(
+            gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True, gate=gate
+        )
+
+        assert gate.asked == ["fri", "tue", "mon"]
+        assert calls == gate.successes == ["fri", "mon"]
+        assert summary.succeeded == 1
+
+        gate.asked.clear()
+        run_extract.run_extraction(
+            gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True, gate=gate
+        )
+        assert gate.asked == ["tue"]
+
+    def test_a_refused_newest_video_does_not_stop_the_older_ones(
+        self, monkeypatch, tmp_path, db
+    ) -> None:
+        calls = self._setup(monkeypatch, db, {"fri", "tue"})
+        gate = _FakeGate(refuse={"fri"})
+
+        run_extract.run_extraction(
+            gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True, gate=gate
+        )
+
+        assert gate.asked == ["fri", "tue"]
+        assert calls == ["tue"]
+
+    def test_the_gate_hears_about_every_failed_call(self, monkeypatch, tmp_path, db) -> None:
+        self._setup(monkeypatch, db, {"fri", "tue"})
+
+        def failing_extract(**kwargs):
+            raise run_extract.ExtractionError("bad output")
+
+        monkeypatch.setattr(run_extract, "extract_picks", failing_extract)
+        gate = _FakeGate()
+
+        run_extract.run_extraction(
+            gameweek=2, published_after=None, output_dir=tmp_path, cached_only=True, gate=gate
+        )
+
+        assert gate.failures == ["fri", "tue"]
+        assert gate.successes == []
+
+
+class _FakeGate:
+    def __init__(self, refuse: set[str] | None = None) -> None:
+        self.refuse = refuse or set()
+        self.asked: list[str] = []
+        self.failures: list[str] = []
+        self.successes: list[str] = []
+
+    def succeeded(self, video_id: str) -> None:
+        self.successes.append(video_id)
+
+    def allow(self, video_id: str) -> bool:
+        self.asked.append(video_id)
+        return video_id not in self.refuse
+
+    def failed(self, video_id: str, error: Exception) -> None:
+        self.failures.append(video_id)

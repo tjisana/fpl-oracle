@@ -3,6 +3,7 @@ import * as cdk from 'aws-cdk-lib/core';
 import { FplOracleStack } from '../lib/fpl-oracle-stack';
 import { AutopilotStack } from '../lib/autopilot-stack';
 import { CloudSessionStack } from '../lib/cloud-session-stack';
+import { PicksStack } from '../lib/picks-stack';
 
 const app = new cdk.App();
 new FplOracleStack(app, 'FplOracle', {
@@ -27,4 +28,13 @@ new AutopilotStack(app, 'FplOracleAutopilot', {
 new CloudSessionStack(app, 'FplOracleCloudSession', {
   env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
   dataBucketName: process.env.FPL_ORACLE_DATA_BUCKET,
+});
+
+// Fourth stack, same app: the hourly PAID job (Claude API) that turns harvested
+// transcripts into picks and a squad. Separate so the autopilot stays free-only.
+new PicksStack(app, 'FplOraclePicks', {
+  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
+  alertEmail: process.env.FPL_ORACLE_ALERT_EMAIL,
+  dataBucketName: process.env.FPL_ORACLE_DATA_BUCKET,
+  entryId: process.env.FPL_ORACLE_ENTRY_ID,
 });

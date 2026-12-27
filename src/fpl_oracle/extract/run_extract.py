@@ -31,6 +31,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Protocol
 
 import anthropic
 import httpx
@@ -518,6 +519,25 @@ def render_match_quality(resolved: list[ResolvedExtraction], gameweek: int) -> s
     return "\n".join(lines)
 
 
+LISTING_FAILED = "video listing failed"  # prefix of a failure reason; cloud_picks matches it
+
+
+class PaidCallGate(Protocol):
+    """Asked before every paid extraction, so an unattended caller can cap spend."""
+
+    def allow(self, video_id: str) -> bool:
+        """Whether to pay for this video now. True counts as an attempt."""
+        ...
+
+    def succeeded(self, video_id: str) -> None:
+        """The extraction is on disk."""
+        ...
+
+    def failed(self, video_id: str, error: Exception) -> None:
+        """An allowed call produced nothing."""
+        ...
+
+
 class ExtractionRunSummary(BaseModel):
     """The outcome of one `run_extraction`, not just where it wrote the
     report.
@@ -589,6 +609,7 @@ def _extract_other_videos(
     output_dir: Path,
     force: bool,
     extras: list[ResolvedExtraction],
+    gate: PaidCallGate | None = None,
 ) -> None:
     """Extract each creator's remaining qualifying videos whose transcript is
     already on disk, appending to `extras`. Never fetches a transcript; a failure
@@ -605,15 +626,22 @@ def _extract_other_videos(
             transcript = load_transcript(video.video_id)
             if transcript is None:
                 continue
+            if gate is not None and not gate.allow(video.video_id):
+                continue
             try:
                 extras.append(_extract_video(creator, video, transcript, db, output_dir))
             except (ExtractionError, anthropic.APIError) as e:
+                if gate is not None:
+                    gate.failed(video.video_id, e)
                 logger.warning(
                     "run_extract: %s — extraction of %s FAILED: %s",
                     creator.creator_id,
                     video.video_id,
                     e,
                 )
+                continue
+            if gate is not None:
+                gate.succeeded(video.video_id)
 
 
 def run_extraction(
@@ -625,12 +653,14 @@ def run_extraction(
     force: bool = False,
     source: TranscriptSource = DEFAULT_TRANSCRIPT_SOURCE,
     cached_only: bool = False,
+    gate: PaidCallGate | None = None,
 ) -> ExtractionRunSummary:
     """Extract + resolve across all eligible creators' `gameweek` videos.
 
     Each creator's newest readable video is fetched if needed; every other
     qualifying video whose transcript is already on disk is extracted too, and
     the pipeline merges them into one ballot. `cached_only` fetches nothing.
+    `gate`, when given, can refuse any paid call; reuse is free and never asks.
 
     See `is_gameweek_video` for what qualifies, gated by `published_after`.
     Per-video failures are non-fatal; the returned `ExtractionRunSummary`
@@ -667,7 +697,7 @@ def run_extraction(
         for sel in selections:
             creator = sel.creator
             if sel.error is not None:
-                failures.append((creator.creator_id, f"video listing failed: {sel.error}"))
+                failures.append((creator.creator_id, f"{LISTING_FAILED}: {sel.error}"))
                 continue
             if not sel.candidates:
                 logger.info(
@@ -732,12 +762,19 @@ def run_extraction(
                     resolved.append(reused)
                     continue
             attempted_ids.add(video.video_id)
+            if gate is not None and not gate.allow(video.video_id):
+                failures.append((creator.creator_id, "paid extraction held back by the gate"))
+                continue
             try:
                 r = _extract_video(creator, video, transcript, db, output_dir)
             except (ExtractionError, anthropic.APIError) as e:
+                if gate is not None:
+                    gate.failed(video.video_id, e)
                 logger.warning("run_extract: %s — extraction FAILED: %s", creator.creator_id, e)
                 failures.append((creator.creator_id, str(e)))
                 continue
+            if gate is not None:
+                gate.succeeded(video.video_id)
             logger.info(
                 "run_extract: %s — %d picks (%d matched) from %r",
                 creator.creator_id,
@@ -747,7 +784,7 @@ def run_extraction(
             )
             resolved.append(r)
         done = attempted_ids | {r.extraction.video_id for r in resolved}
-        _extract_other_videos(selections, done, db, output_dir, force, extras)
+        _extract_other_videos(selections, done, db, output_dir, force, extras, gate)
     finally:
         report = render_match_quality(resolved + extras, gameweek)
         if failures:

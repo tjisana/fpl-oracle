@@ -113,7 +113,7 @@ class ObjectStore(Protocol):
 # AccessDenied (it only reveals "missing" to a caller allowed to list). Under
 # these prefixes AccessDenied therefore means "missing"; anywhere else it is a
 # real permission error and must still raise.
-_ACCESS_DENIED_AS_MISSING_PREFIXES = ("ingest_state/", "transcripts/", "locks/")
+_ACCESS_DENIED_AS_MISSING_PREFIXES = ("ingest_state/", "transcripts/", "locks/", "picks_state/")
 
 
 def _is_access_denied(e: Any) -> bool:

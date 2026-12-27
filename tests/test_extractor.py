@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import anthropic
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -213,6 +215,26 @@ def test_strict_validation_failure_retries_with_feedback_then_succeeds(monkeypat
 def test_strict_validation_exhausts_retries(monkeypatch):
     _fake_client(monkeypatch, [_response(_invalid_wire()) for _ in range(3)])
     with pytest.raises(ExtractionError, match="schema-invalid"):
+        _extract()
+
+
+def _raise_overloaded():
+    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    raise anthropic.APIStatusError(
+        "overloaded", response=httpx.Response(529, request=request), body=None
+    )
+
+
+def test_an_api_error_after_a_billed_answer_is_not_a_plain_api_error(monkeypatch):
+    # cloud_picks refunds API errors; this one follows an answer that was paid for
+    _fake_client(monkeypatch, [_response(_invalid_wire()), _raise_overloaded])
+    with pytest.raises(ExtractionError, match="retry 1"):
+        _extract()
+
+
+def test_an_api_error_on_the_first_try_propagates_unchanged(monkeypatch):
+    _fake_client(monkeypatch, [_raise_overloaded])
+    with pytest.raises(anthropic.APIStatusError):
         _extract()
 
 

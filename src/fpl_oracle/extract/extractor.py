@@ -212,6 +212,12 @@ def extract_picks(
                 messages=messages,
                 output_format=_WireExtraction,
             )
+        except anthropic.APIError as e:
+            if attempt == 0:
+                raise
+            # Earlier tries were answered and billed, so callers that refund rejected
+            # API calls (cloud_picks) must not mistake this for a free failure.
+            raise ExtractionError(f"API error on retry {attempt} for video {video_id}: {e}") from e
         except ValidationError as e:
             # The wire schema is unconstrained, so the SDK's eager parse only
             # fails on non-JSON output — with json_schema-constrained

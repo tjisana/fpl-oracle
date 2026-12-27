@@ -406,7 +406,13 @@ clone with no `data/`, `.env` or AWS login.
 - [x] `cloud_state outputs` (`ingest/output_sync.py`): two-way sync of
       `data/extractions` and `data/runs`. A file changed on both sides is
       reported, never overwritten; `latest.json` is derived, not synced.
-- [ ] Decide where the Claude API stages (extraction, nuance) run.
+- [x] Checked end to end: a cloud session loaded everything and re-solved GW17.
+- [x] Claude API stages (extraction, nuance) run on AWS, not in sessions, whose
+      network blocks Claude Console keys (owner's choice, 2026-12-27). Hourly job
+      `cloud_picks.py`, stack `FplOraclePicks`: extracts each harvested video once,
+      re-solves when picks change, adds nuance in the last 24 h, rechecks injuries
+      in the last 3 h. Capped at 30 extractions or nuance passes a day and 2 tries per video.
+- [ ] Deploy `FplOraclePicks`, add the Claude key, enable the schedule.
 
 ### Roster status (added 2026-09-12, GW4 deadline eve)
 Four gameweeks of extractions gave the first real contribution scorecard:
