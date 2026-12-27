@@ -412,7 +412,8 @@ clone with no `data/`, `.env` or AWS login.
       `cloud_picks.py`, stack `FplOraclePicks`: extracts each harvested video once,
       re-solves when picks change, adds nuance in the last 24 h, rechecks injuries
       in the last 3 h. Capped at 30 extractions or nuance passes a day and 2 tries per video.
-- [ ] Deploy `FplOraclePicks`, add the Claude key, enable the schedule.
+- [x] `FplOraclePicks` deployed and enabled 2026-12-27; its first real run read the
+      first GW18 video and solved. Its Claude key expires 2027-06-15.
 
 ### Roster status (added 2026-09-12, GW4 deadline eve)
 Four gameweeks of extractions gave the first real contribution scorecard:
