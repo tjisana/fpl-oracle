@@ -76,7 +76,11 @@ function RivalRow({ r, live }: { r: Rival; live: boolean }) {
       <summary>
         <span className="num w-6 self-start">{r.rank}</span>
         <span className="min-w-0 flex-1">
-          <span className="block font-semibold truncate">{r.team}</span>
+          {/* the person leads; a long team name is what gives way */}
+          <span className="flex items-baseline gap-2">
+            <span className="font-semibold truncate shrink-0 max-w-full">{r.manager}</span>
+            <span className="num truncate">{r.team}</span>
+          </span>
           <span className="block num">{story(r)}</span>
         </span>
         <span className="num text-right self-start whitespace-nowrap">
@@ -90,7 +94,10 @@ function RivalRow({ r, live }: { r: Rival; live: boolean }) {
       </summary>
       <div className="more">
         <p className="pinned m-0">
-          {r.manager}. Captain {r.captain ?? 'not playing'}
+          <span className="block">
+            {r.manager}, {r.team}
+          </span>
+          Captain {r.captain ?? 'not playing'}
           {r.chip ? `, playing ${r.chip}` : ''}
           {r.hit ? `, after a −${r.hit} hit` : ''}. This week {signed(r.weekGap)} on you.
         </p>
@@ -153,7 +160,7 @@ function FullTable({ league, live }: { league: League; live: boolean }) {
       <thead>
         <tr>
           <th scope="col" className="w-8">No.</th>
-          <th scope="col">Team</th>
+          <th scope="col">Rival</th>
           <th scope="col" className="right">Week</th>
           {live && <th scope="col" className="right">Left</th>}
           <th scope="col" className="right">Total</th>
@@ -163,7 +170,10 @@ function FullTable({ league, live }: { league: League; live: boolean }) {
         {league.table.map((t) => (
           <tr key={t.entry} className={t.isMe ? 'font-bold' : undefined}>
             <td className="num">{t.rank}</td>
-            <td className="break-words">{t.isMe ? 'You' : t.team}</td>
+            <td className="break-words">
+              {t.isMe ? 'You' : t.manager}
+              {!t.isMe && <span className="block num">{t.team}</span>}
+            </td>
             <td className="right">{t.week}</td>
             {live && <td className="right">{t.left ?? '—'}</td>}
             <td className="right">{t.total}</td>
