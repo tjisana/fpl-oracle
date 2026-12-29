@@ -91,11 +91,8 @@ jobs:
           account=$(aws sts get-caller-identity --query Account --output text)
           registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
-          docker tag "$IMAGE" "$registry/fpl-oracle:$GITHUB_SHA"
-          docker push "$registry/fpl-oracle:$GITHUB_SHA"
-
           # Runs can finish out of order: never replace newer code with older.
-          # Checked last, and with no concurrency group, because a group can
+          # Checked just before pushing, with no concurrency group, because a group can
           # cancel the newest run while it waits.
           newest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
           if [ "$newest" != "$GITHUB_SHA" ]; then
@@ -104,4 +101,7 @@ jobs:
           fi
           docker tag "$IMAGE" "$registry/fpl-oracle:live"
           docker push "$registry/fpl-oracle:live"
+          # Same image, so `live` stays the newest and never expires (deploy-stack.ts).
+          docker tag "$IMAGE" "$registry/fpl-oracle:$GITHUB_SHA"
+          docker push "$registry/fpl-oracle:$GITHUB_SHA"
           echo "::notice::Engine $GITHUB_SHA is live from the next hourly run"
