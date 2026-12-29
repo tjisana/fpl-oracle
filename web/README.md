@@ -1,75 +1,45 @@
-# React + TypeScript + Vite
+# The website
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
-
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+Three phone screens over the engine's output: Readiness, Rivals, My move.
+What it does and why: `../docs/web-app-design.md`. How it looks: `../DESIGN.md`.
 
 ```
-
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+api/          one file per address the site answers (/api/week, rivals, move, login)
+server/       the work behind them: reading S3 and FPL, scoring, sign-in
+src/api/      types shared by both sides, and the code that fetches
+src/screens/  the three screens and sign-in
 ```
+
+`server/live.ts`, `week.ts`, `move.ts` and `rivals.ts` do no fetching, so the
+tests beside them need no network. `server/load.ts` does the fetching.
+
+## Run it on a laptop
+
+From `web/`, reading the engine files in `../data`:
+
+```sh
+npm ci
+DATA_DIR=../data FPL_ENTRY_ID=<your entry id> SITE_PASSCODE=<12 or more characters> npm run dev
+```
+
+Checks: `npm test`, `npm run lint`, `npm run build`.
+
+## Put it on Vercel (once)
+
+1. Import the GitHub repo in Vercel with **Root Directory** set to `web`.
+2. Deploy `FplOracleWebRead` (`../infra/README.md`) with that team and project
+   name. OIDC must be on, in **Team** issuer mode (project settings, Security).
+3. Set these on the project, for Production only:
+
+   | Name | Value |
+   | --- | --- |
+   | `SITE_PASSCODE` | a long phrase, 12 or more characters |
+   | `FPL_ENTRY_ID` | the owner's FPL entry id |
+   | `FPL_ORACLE_DATA_BUCKET` | the data bucket's name |
+   | `AWS_ROLE_ARN` | the `SiteRoleArn` output |
+   | `DATA_REGION` | only if the bucket is not in `us-east-1` |
+
+4. Redeploy. After that every push to `main` deploys.
+
+On the phone: open the site in Chrome, sign in, then menu, **Add to Home
+screen**, **Install**. Changing `SITE_PASSCODE` signs every device out.

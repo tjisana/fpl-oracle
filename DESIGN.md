@@ -323,8 +323,9 @@ not accidents:
   backers tally move out of their own columns and print on a second line under
   the player's name; the row becomes two lines. Cell padding tightens to
   0.25rem and the tally cells narrow to 5×10px with 1px gaps.
-- **The tab bar is one scrolling row on a phone**, never wrapped and never a
-  select. A mask fade at the right edge is what says it scrolls.
+- **The tab bar is one row on a phone**, never wrapped and never a select.
+  Three tabs share the width; if a fourth makes it scroll, bring back a mask
+  fade at the right edge to say so.
 - **The pitch redraws, it does not scale.** On a phone the drawing switches to
   a 360×520 viewBox (from 600×420) so the 11–12 unit labels land at roughly
   11–12px on screen instead of shrinking with the box.
@@ -436,8 +437,7 @@ player".
 Printed section headings, not a control surface. Condensed uppercase 0.8125rem
 in soft ink, 3px transparent bottom border pulled up over the bar's heavy
 rule; hover goes to full ink; the open tab goes spot with a spot underline.
-150ms ease-out on colour and border only. One scrolling row on a phone with an
-edge mask.
+150ms ease-out on colour and border only. One row on a phone.
 
 ### Stub
 The hand-off. A 2px dashed tear line across the top, then the one full-spot
@@ -465,6 +465,12 @@ further, like tight print — and never clipped or truncated.
 **Recorded decision:** coupon rows are the default view of the fifteen on both
 desktop and phone; the pitch is the toggle. The rows *are* the table, and the
 coupon's own form wins over the category's pitch.
+
+### Opening row
+A hairline row that prints its detail underneath when tapped (`.row`, a native
+`<details>`). At least 2.75rem tall, for a thumb. The reader's own line in a
+league (`.row-me`) sits on second stock and does not open. One pinned line
+above the list says rows can be tapped.
 
 ### Unprinted (empty state)
 A 1px dashed heavy-rule frame, 2rem/1.5rem padding, soft ink, capped at 60ch,

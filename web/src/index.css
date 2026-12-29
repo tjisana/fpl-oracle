@@ -212,12 +212,6 @@
   scrollbar-width: none;
 }
 .tabbar::-webkit-scrollbar { display: none; }
-/* on a phone the row scrolls; the fade at the edge says so */
-@media (max-width: 767px) {
-  .tabbar {
-    mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
-  }
-}
 .tab {
   font-variation-settings: "wdth" var(--wdth-print);
   font-size: var(--t-sm);
@@ -232,7 +226,7 @@
   transition: color 150ms ease-out, border-color 150ms ease-out;
 }
 .tab:hover { color: var(--ink); }
-.tab[aria-selected="true"] {
+.tab[aria-current="page"] {
   color: var(--spot);
   border-bottom-color: var(--spot);
 }
@@ -375,6 +369,7 @@
 .tally i.on { background: var(--spot); border-color: var(--spot); }
 /* a phone prints the coupon tighter: narrower cells, a finer tally */
 @media (max-width: 767px) {
+  .coupon thead th { position: static; }
   .coupon thead th, .coupon tbody td { padding-inline: var(--s-1); }
   .coupon thead th:first-child, .coupon tbody td:first-child { padding-inline-start: 0; }
   .tally { gap: 1px; }
@@ -457,3 +452,43 @@
   color: var(--ink-soft);
   max-inline-size: 60ch;
 }
+
+/* ---------- rows that open ---------- */
+
+/* One hairline row; tapping it prints the detail underneath. */
+.row { border-bottom: 1px solid var(--rule); }
+.row > summary,
+.row-plain,
+.row-me {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-block-size: 2.75rem; /* a thumb's width */
+  padding-block: var(--s-2);
+  font-variation-settings: "wdth" var(--wdth-print);
+}
+.row > summary { cursor: pointer; list-style: none; }
+.row > summary::-webkit-details-marker { display: none; }
+.row > summary:hover { background: color-mix(in oklab, var(--spot) 6%, var(--paper)); }
+.row-plain { border-bottom: 1px solid var(--rule); }
+/* the reader's own line, on second stock */
+.row-me {
+  background: var(--paper-deep);
+  border-bottom: 1px solid var(--rule-strong);
+}
+.row .more { padding-block: 0 var(--s-4); font-size: var(--t-sm); }
+.num { color: var(--ink-soft); font-size: var(--t-sm); }
+
+.field {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding-inline: var(--s-3);
+  font: inherit;
+  font-size: 1rem; /* smaller and a phone zooms in on focus */
+  color: var(--ink);
+  background: var(--paper);
+  border: 1.5px solid var(--ink);
+}
+
+/* installed on a phone, the strip runs up behind the status bar */
+.strip { padding-top: env(safe-area-inset-top); }

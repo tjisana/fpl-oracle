@@ -4,7 +4,7 @@ import { Checklist } from '@/components/coupon/Checklist'
 import { PitchPanel } from '@/components/coupon/PitchPanel'
 import { SquadRows } from '@/components/coupon/SquadRows'
 import { stampTime } from '@/lib/format'
-import type { PlanningState } from '@/data/planning'
+import type { PlanningState } from '@/planning'
 
 const FPL_TRANSFERS = 'https://fantasy.premierleague.com/transfers'
 

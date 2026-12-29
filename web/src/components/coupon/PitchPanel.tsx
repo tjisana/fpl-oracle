@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { PlanningState, Position, SquadPlayer } from '@/data/planning'
+import type { PlanningState, Position, SquadPlayer } from '@/planning'
 
 const ROWS: Position[] = ['GK', 'DEF', 'MID', 'FWD']
 

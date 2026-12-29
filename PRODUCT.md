@@ -10,9 +10,9 @@ web
 
 Existing codebase: monorepo. `web/` is Vite + React + TypeScript (scaffold
 committed 2026-09-12); Tailwind + shadcn/ui are the decided UI stack
-(docs/web-app-design.md, decision 8) but not yet installed. The API will be
-FastAPI (read-only), with OpenAPI-generated TypeScript types under
-`web/src/api/`. Deploy target: S3 + CloudFront for `web/`, later.
+(docs/web-app-design.md, decision 17) and are installed. Since 2026-12-28 the
+site is hosted on Vercel, with small read-only functions in `web/api/`; the
+types they share with the screens are in `web/src/api/types.ts`.
 
 ## Users
 
@@ -64,6 +64,8 @@ deliberately not built here.
 
 ## Capabilities and Constraints
 
+- First version (2026-12-28 amendment): three phone screens, Readiness,
+  Rivals and My move. The rest of this list describes the later screens.
 - Read-only site in release one over the pipeline's output: four tabs —
   My squad (live state or planning state by calendar), Report, Creator
   ownership, Evidence trail. Tab specs in docs/web-app-design.md.

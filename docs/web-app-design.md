@@ -4,6 +4,41 @@ Decided 2026-09-04 in a question-by-question interview after the GW3
 deadline. Each line is a decision, its alternative, and why. Change a line
 here before changing the code it describes.
 
+## Amended 2026-12-28: the first version on a phone
+
+The owner reopened the design. Where this section and a line below disagree,
+this section wins; the numbered lines it changes say so.
+
+- **Three screens**, mobile first and installable on Android: **Readiness**,
+  **Rivals**, **My move**. Creator ownership and the evidence trail come
+  later; so do alerts.
+- **The first screen follows the week.** Readiness before a deadline, Rivals
+  from the deadline until FPL closes the gameweek. In the last 24 hours before
+  the next deadline, readiness wins.
+- **Readiness** is the share of creator weight with a video read for this
+  gameweek. Creators who have not posted lower it. A creator with no upload of
+  any kind for 30 days is inactive and left out. Tapping a creator shows their
+  latest video and how long before the deadline their last video usually lands.
+- **Rivals** shows live points only next to other people's, because the
+  official app already shows the owner's own. For each private league (up to
+  100 teams): the three teams above, the two below and the leader, with the
+  full table a tap away. Each rival line says whether they can still be caught
+  this week, from the players the two squads do NOT share who are still to
+  play. It assumes nobody still to play is left out, since a no-show brings on
+  a sub or the vice-captain.
+- **My move** is the latest run: transfer, captain, chip, the solver's
+  fifteen. It hides transfer advice worked out from a squad the owner no
+  longer has (an old one, or a Free Hit team).
+- **Claude builds this version**; the owner is walked through it afterwards
+  and may write a later screen.
+- **Vercel hosts the site, AWS runs the engine.** A push to `main` deploys.
+  Small functions in `web/api/` read the engine's files from S3 and the public
+  FPL API; there is no database or FastAPI service yet. AWS access is
+  read-only and keyless (`infra/lib/web-read-stack.ts`).
+- **One passcode** protects the site, asked once per device. It shows next
+  week's plan, which rivals must not see, and Vercel's free plan leaves the
+  production address open.
+
 ## Purpose
 
 Two audiences, in this order: the owner's weekly FPL decision, and a
@@ -15,14 +50,14 @@ build must exercise: TypeScript, React, API design, AWS, programmatic AI.
 | # | Decision | Alternative rejected | Why |
 | --- | --- | --- | --- |
 | 1 | Private, owner-only first; public showcase later | Public multi-user now | Zero cost, no ToS/rate-limit questions; my-squad code already takes an entry id, so multi-user is a later switch |
-| 2 | Four tabs, in order: **My squad**, Report, Creator ownership, Evidence trail | Report as home | My squad is what the owner opens on a Thursday night |
-| 3 | Owner writes the front end; Claude owns the API and deployment | Claude generates everything | TS/React fluency has to be earned to survive an interview; API/deploy are learned by reading diffs and KT sessions |
+| 2 | (Amended 2026-12-28, see above.) Four tabs, in order: **My squad**, Report, Creator ownership, Evidence trail | Report as home | My squad is what the owner opens on a Thursday night |
+| 3 | (Amended 2026-12-28 for the first version.) Owner writes the front end; Claude owns the API and deployment | Claude generates everything | TS/React fluency has to be earned to survive an interview; API/deploy are learned by reading diffs and KT sessions |
 | 4 | Hosting under **$10/month** | — | Rules out always-on servers; steers to scheduled jobs, object storage, serverless API |
 | 5 | A working URL within **one month** (early October 2026) | 6–8 weeks | Forces the API contract early |
-| 6 | **Local first**, AWS after the tabs work | AWS from day one | Owner's call; keep the AWS path designed in so it does not rot |
+| 6 | (Superseded 2026-12-28: Vercel + AWS.) **Local first**, AWS after the tabs work | AWS from day one | Owner's call; keep the AWS path designed in so it does not rot |
 | 7 | **Vite + React + TypeScript** SPA | Next.js | Smaller surface for a one-month, local-first build; Next.js as a later project that needs its server side |
-| 8 | **FastAPI** service; OpenAPI schema → generated TS types | Static JSON files | The "API design" line on the skills list; moves to AWS unchanged |
-| 9 | **Live gameweek view in release one** (amended 2026-09-04): per-player points so far, match state (finished / in play / kickoff time + opponent), gameweek total with captain multiplier, live average; provisional bonus and predicted autosubs LABELLED as such. **No live rank** — FPL publishes rank only after each day's matches; livefpl's live rank is an estimate from a sample. We show rank as of FPL's last update, plus points vs live average | Live in release two; estimated live rank | Owner wants to be greeted by the live page; the plumbing is three public endpoints (`event/{gw}/live/`, `fixtures/`, picks) and needs no scraping |
+| 8 | (Deferred 2026-12-28.) **FastAPI** service; OpenAPI schema → generated TS types | Static JSON files | The "API design" line on the skills list; moves to AWS unchanged |
+| 9 | (Amended 2026-12-28: only relative to league rivals.) **Live gameweek view in release one** (amended 2026-09-04): per-player points so far, match state (finished / in play / kickoff time + opponent), gameweek total with captain multiplier, live average; provisional bonus and predicted autosubs LABELLED as such. **No live rank** — FPL publishes rank only after each day's matches; livefpl's live rank is an estimate from a sample. We show rank as of FPL's last update, plus points vs live average | Live in release two; estimated live rank | Owner wants to be greeted by the live page; the plumbing is three public endpoints (`event/{gw}/live/`, `fixtures/`, picks) and needs no scraping |
 | 10 | Database from the start: **SQLite now**, behind an ORM with migrations | Files only | Owner wants history and grading of decisions; schema/migrations are the credited skill |
 | 11 | **Postgres via Docker Compose** is the target; swap is a connection string | Postgres from day one | Owner's call; SQLite is right for single-user local, wrong for serverless |
 | 12 | **Monorepo**: `web/` next to the Python package; separate tooling roots | Two repos | One-system story; generated types land next to their consumer |
@@ -33,7 +68,7 @@ build must exercise: TypeScript, React, API design, AWS, programmatic AI.
 | 17 | **Tailwind + shadcn/ui** | MUI/Mantine; plain CSS | Most common in current postings; copied-in components the owner can explain line by line |
 | 18 | Draft-room app stays a standalone tool, one README paragraph | Rebuild as a tab | Works, used in a real draft, smaller audience |
 | 19 | **Never write to FPL.** The site produces a change checklist and opens the FPL transfers page in a new tab; the owner makes the clicks there | Automating transfers/captain/chips through the owner's FPL session | No official write API; against FPL's terms with the account as the penalty; their login has moved to a bot-protected identity service and breaks automation without warning; a site holding an FPL login is a different security problem. Treated as a permanent no, not a "later" |
-| 20 | The **My squad tab switches state by the calendar**: live view while the gameweek's matches run, planning view (availability, backing, change checklist) between the last match and the next deadline | Separate Live and My squad tabs | It is what the owner wants on each day; keeps four tabs; teaches rendering different views from the same data |
+| 20 | (Amended 2026-12-28, see above.) The **My squad tab switches state by the calendar**: live view while the gameweek's matches run, planning view (availability, backing, change checklist) between the last match and the next deadline | Separate Live and My squad tabs | It is what the owner wants on each day; keeps four tabs; teaches rendering different views from the same data |
 
 ## Tab 1 — My squad (home)
 
@@ -146,7 +181,7 @@ Owner (front end, `web/`):
 4. Creator ownership grid.
 5. Evidence trail (quote + deep link, paraphrase fallback).
 
-Deployment (after the tabs work): S3 + CloudFront for `web/`, Lambda or a
+Deployment (superseded 2026-12-28, see the top): S3 + CloudFront for `web/`, Lambda or a
 small container for the API, scheduled pipeline, managed Postgres free tier.
 Infrastructure as code in TypeScript (CDK) to hit two target skills at once.
 

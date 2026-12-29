@@ -1,5 +1,5 @@
 import { signedTenths } from '@/lib/format'
-import type { PlanningState, SquadPlayer } from '@/data/planning'
+import type { PlanningState, SquadPlayer } from '@/planning'
 
 const POS_ORDER = { GK: 0, DEF: 1, MID: 2, FWD: 3 } as const
 

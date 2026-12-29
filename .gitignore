@@ -3,8 +3,8 @@
 .env.*
 
 # data — never commit
-data/
-!data/.gitkeep
+/data/*
+!/data/.gitkeep
 
 # python
 __pycache__/

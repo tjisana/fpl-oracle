@@ -456,8 +456,20 @@ rebuilds its own controls.
 
 ## THEN — web app, release one (target: a working URL by early Oct 2026)
 
-Design is settled in `docs/web-app-design.md` (19 decisions, four tab specs,
-north star). This is the ordered work list; tick here as things land.
+Design is settled in `docs/web-app-design.md`. **Read its 2026-12-28 amendment
+first**: the first version is three phone screens on Vercel, built by Claude.
+The lists below it are the September plan, kept for the later screens.
+
+### First version (2026-12-28 amendment)
+
+- [x] Readiness, Rivals and My move, with the functions behind them
+      (`web/api/`, `web/server/`, `web/src/screens/`).
+- [ ] One local session: connect the repo to Vercel, deploy
+      `FplOracleWebRead`, set the site's variables (steps in `web/README.md`).
+- [ ] Watch Rivals through a live gameweek; the live state has only been
+      tested on a replayed one.
+- [ ] Walk the owner through the code.
+- [ ] Alerts.
 
 ### Claude: engine, database, API
 
@@ -501,8 +513,8 @@ north star). This is the ordered work list; tick here as things land.
 
 ### Deployment (after the tabs work)
 
-- [ ] S3 + CloudFront for `web/`; Lambda or a small container for the
-      API; the pipeline's cloud half scheduled; managed Postgres. All in
+- [ ] (Superseded for the first version: Vercel.) S3 + CloudFront for
+      `web/`; Lambda or a small container for the API; the pipeline's cloud half scheduled; managed Postgres. All in
       the existing CDK app under `infra/` (TypeScript).
 - [ ] **Durable storage for the pipeline** is already started: prices live
       in S3. Transcripts and run records must follow before any pipeline

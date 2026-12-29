@@ -7,7 +7,7 @@ and the day-to-day commands are documented in `../docs/daily-jobs.md`
 ```sh
 npm test          # stack assertions
 npx cdk diff FplOracle     # preview
-npx cdk deploy FplOracle   # apply (four stacks now: always name one)
+npx cdk deploy FplOracle   # apply (five stacks now: always name one)
 ```
 
 ## Autopilot stack (`FplOracleAutopilot`)
@@ -172,3 +172,20 @@ On the claude.ai environment (tested end to end 2026-12-26):
 - Test one small put first, to `locks/session-test`, then delete it (never use
   `locks/autopilot.lock`). If its signature is rejected, try
   `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`.
+
+## Website access (`FplOracleWebRead`)
+
+Lets the site on Vercel read `runs/`, `ingest_state/readiness.json` and
+`ingest_state/ledger.json`, and nothing else. No key is stored: Vercel proves
+which project is asking (OIDC) and AWS returns credentials that last an hour.
+Only the production site of one project is trusted.
+
+```sh
+export FPL_ORACLE_DATA_BUCKET=...      # the DataBucketName output of FplOracle
+export FPL_ORACLE_VERCEL_TEAM=...      # vercel.com/<team>/<project>
+export FPL_ORACLE_VERCEL_PROJECT=...
+npx cdk deploy FplOracleWebRead
+```
+
+Set the `SiteRoleArn` output as `AWS_ROLE_ARN` on the Vercel project. Renaming
+the Vercel team or project breaks the trust until this is deployed again.

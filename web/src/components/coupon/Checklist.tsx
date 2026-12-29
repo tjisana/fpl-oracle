@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Box } from '@/components/coupon/Box'
-import type { PlanningState } from '@/data/planning'
+import type { PlanningState } from '@/planning'
 
 interface Item {
   id: string

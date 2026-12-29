@@ -4,6 +4,7 @@ import { FplOracleStack } from '../lib/fpl-oracle-stack';
 import { AutopilotStack } from '../lib/autopilot-stack';
 import { CloudSessionStack } from '../lib/cloud-session-stack';
 import { PicksStack } from '../lib/picks-stack';
+import { WebReadStack } from '../lib/web-read-stack';
 
 const app = new cdk.App();
 new FplOracleStack(app, 'FplOracle', {
@@ -37,4 +38,12 @@ new PicksStack(app, 'FplOraclePicks', {
   alertEmail: process.env.FPL_ORACLE_ALERT_EMAIL,
   dataBucketName: process.env.FPL_ORACLE_DATA_BUCKET,
   entryId: process.env.FPL_ORACLE_ENTRY_ID,
+});
+
+// Fifth stack, same app: read-only access for the website on Vercel.
+new WebReadStack(app, 'FplOracleWebRead', {
+  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
+  dataBucketName: process.env.FPL_ORACLE_DATA_BUCKET,
+  vercelTeam: process.env.FPL_ORACLE_VERCEL_TEAM,
+  vercelProject: process.env.FPL_ORACLE_VERCEL_PROJECT,
 });

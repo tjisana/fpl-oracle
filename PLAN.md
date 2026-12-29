@@ -445,3 +445,19 @@ histories stay on record. 14 active creators from GW5.
 - Gemini multimodal fallback for visual-only team reveals
 - One-click-approve "autopilot" staging
 - League-specific risk adjustment (variance up when chasing, down when leading)
+
+## Web app, first version (2026-12-28/29)
+
+- [x] Readiness, Rivals and My move built mobile first in `web/`, with Vercel
+      functions in `web/api/` instead of the planned FastAPI service. Decisions:
+      `docs/web-app-design.md`, 2026-12-28 amendment.
+- Checked against real data: GW17 totals matched FPL's for all 93 league rows,
+  and with FPL's automatic subs undone, the predicted subs gave the official
+  score for all 33 teams that had any. The live state has only been seen on
+  GW17 replayed with its last three matches removed.
+- `web/src/data/planning.ts` had never been committed: `.gitignore` ignored every
+  `data/` folder, so `web/` did not build from a clean clone. The rule now covers
+  only the root `data/`, and the type lives in `web/src/planning.ts`.
+- Found, not fixed: after a Free Hit the pipeline solves from the Free Hit squad
+  (`fetch_my_squad` takes the last gameweek's picks as they are), though FPL
+  gives the old squad back. The site hides that transfer advice.
