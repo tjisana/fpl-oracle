@@ -152,7 +152,7 @@ class MySquad(BaseModel):
     the manager's MOST RECENT deadline — the wrong source once a report
     is built for a past gameweek).
 
-    `free_transfers` is the count available for `gameweek + 1` — the next
+    `free_transfers` is the count available for the next deadline — the next
     transfer decision — not for `gameweek` itself, since the picks for
     `gameweek` are already locked in by the time they're public. `None`
     when it couldn't be reliably derived; see `derive_free_transfers`.
@@ -232,11 +232,21 @@ def build_my_squad(
 
 
 def fetch_my_squad(entry_id: int, gameweek: int, player_db: PlayerDB) -> MySquad | None:
-    """Fetch and assemble `entry_id`'s squad for `gameweek`. Returns None
-    — cleanly, never raising — when picks for that gameweek aren't public
+    """Fetch and assemble the squad `entry_id` holds after `gameweek`. Returns
+    None — cleanly, never raising — when picks for that gameweek aren't public
     yet (pre-deadline); see `client.get_picks`.
+
+    A Free Hit squad lasts one gameweek, then FPL gives the previous one back.
+    So after a Free Hit this is the squad, bank and value of the last gameweek
+    without one, and the returned `gameweek` says which. Free transfers are
+    still counted up to `gameweek + 1`.
     """
-    picks = client.get_picks(entry_id, gameweek)
+    held = gameweek
+    picks = client.get_picks(entry_id, held)
+    # A loop, because the two halves' Free Hits can fall in consecutive gameweeks.
+    while picks is not None and picks.active_chip == "freehit" and held > 1:
+        held -= 1
+        picks = client.get_picks(entry_id, held)
     if picks is None:
         return None
 
@@ -247,7 +257,7 @@ def fetch_my_squad(entry_id: int, gameweek: int, player_db: PlayerDB) -> MySquad
 
     return build_my_squad(
         entry_id=entry_id,
-        gameweek=gameweek,
+        gameweek=held,
         team_name=team_name,
         picks=picks,
         player_db=player_db,

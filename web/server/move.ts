@@ -80,9 +80,8 @@ export function chipsLeft(boot: Bootstrap, history: History, gameweek: number): 
 export interface Owned {
   /** The squad the owner really has going into this gameweek. */
   ids: Set<number>
-  /** The last gameweek played, and whether it was a Free Hit. */
+  /** The gameweek that squad is from: the last one that was not a Free Hit. */
   gameweek: number
-  wasFreeHit: boolean
 }
 
 export function buildMove(
@@ -119,10 +118,10 @@ export function buildMove(
     warnings.push('This run could not read your squad, so it has no transfer advice.')
   } else if (!owned) {
     warnings.push('Transfer advice hidden: FPL has not published your squad yet, so it cannot be checked.')
-  } else if (from !== owned.gameweek) {
-    warnings.push(`Transfer advice hidden: this run used your gameweek ${from} squad, not your latest.`)
-  } else if (owned.wasFreeHit) {
+  } else if (from > owned.gameweek) {
     warnings.push('Transfer advice hidden: this run used your Free Hit team, which FPL has taken back.')
+  } else if (from < owned.gameweek) {
+    warnings.push(`Transfer advice hidden: this run used your gameweek ${from} squad, not your latest.`)
   }
 
   const t = run.transfer_recommendation

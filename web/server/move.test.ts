@@ -33,7 +33,7 @@ const run = (squadFrom: number | null): Run => ({
   squad: { players: [1, 2].map((player_id) => ({ player_id, starting: true, price_m: 5, position: 'MID' })) },
   nuance: null,
 })
-const owned = (over: Partial<Owned> = {}): Owned => ({ ids: new Set([1]), gameweek: 17, wasFreeHit: false, ...over })
+const owned = (over: Partial<Owned> = {}): Owned => ({ ids: new Set([1]), gameweek: 17, ...over })
 const none = { current: [], chips: [] }
 
 describe('buildMove', () => {
@@ -49,7 +49,7 @@ describe('buildMove', () => {
 
   it.each([
     ['an older squad', run(16), owned(), 'gameweek 16'],
-    ['a Free Hit squad', run(17), owned({ wasFreeHit: true }), 'Free Hit'],
+    ['a Free Hit squad', run(18), owned(), 'Free Hit'],
     ['no squad', run(null), owned(), 'could not read'],
     ['a squad FPL has not published', run(17), null, 'not published'],
   ])('hides transfer advice worked out from %s', (_, r, o, words) => {

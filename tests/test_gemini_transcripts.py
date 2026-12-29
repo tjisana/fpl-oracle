@@ -272,6 +272,49 @@ def _required_window(kwargs) -> tuple[str, str]:
     return window
 
 
+@pytest.fixture(autouse=True)
+def _short_fakes_are_fine(monkeypatch) -> None:
+    """Most fakes answer with a word or two; TestCutShortReads restores the check."""
+    monkeypatch.setattr(gt, "MIN_WORDS_PER_MINUTE", 0)
+
+
+class TestCutShortReads:
+    """2026-12-29: a 30-minute video came back as 556 words and was stored."""
+
+    @pytest.fixture(autouse=True)
+    def _real_check(self, monkeypatch, _short_fakes_are_fine) -> None:
+        monkeypatch.setattr(gt, "MIN_WORDS_PER_MINUTE", 100)
+
+    def _read(self, monkeypatch, words: int, minutes: float):
+        _fake_client_factory(monkeypatch, lambda kw: _wire((0, "word " * words)))
+        return gt.read_video_via_gemini(
+            "v", duration_seconds=minutes * 60, max_attempts=1, sleep=lambda s: None
+        )
+
+    def test_a_fragment_is_an_error(self, monkeypatch) -> None:
+        with pytest.raises(gt.CutShortError, match="556 words for 30 minutes"):
+            self._read(monkeypatch, 556, 30)
+
+    def test_slow_speech_and_very_short_videos_pass(self, monkeypatch) -> None:
+        assert self._read(monkeypatch, 3000, 30).segments
+        assert self._read(monkeypatch, 5, 2.9).segments
+
+    def test_one_cut_window_is_read_again(self, monkeypatch) -> None:
+        seen: list[str] = []
+
+        def responder(kw):
+            start, _ = _required_window(kw)
+            seen.append(start)
+            cut = start == "1800s" and seen.count(start) == 1
+            return _wire((0, "word " * (50 if cut else 5000)))
+
+        _fake_client_factory(monkeypatch, responder)
+        t = gt.fetch_transcript_via_gemini("v", duration_seconds=60 * 60, sleep=lambda s: None)
+        assert t is not None
+        assert seen == ["0s", "1800s", "1800s"]
+        assert len(t.full_text.split()) == 10_000
+
+
 class TestChunkWindows:
     def test_short_video_is_one_window(self) -> None:
         assert gt.chunk_windows(20 * 60) == [(0.0, 1200.0)]

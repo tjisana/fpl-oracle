@@ -291,19 +291,18 @@ def get_next_gameweek() -> int | None:
     return None
 
 
-def get_current_completed_gameweek() -> int | None:
-    """The most recently FINISHED gameweek, per `bootstrap-static`'s
-    `events` array (each event carries `id`, `finished`, `is_current`,
-    `is_next`). `finished=True` means every fixture in that gameweek has
-    been played and its points are final — this is deliberately the more
-    conservative "completed" reading (as opposed to `is_current`, which
-    can point at a gameweek whose matches are still being played), since
-    `fpl.entry`'s my-squad fetch is meant to record a settled squad, not
-    one mid-gameweek. Returns `None` before any gameweek has finished
-    (pre-season, or partway through GW1)."""
-    data = get_bootstrap_static()
-    finished_ids = [e["id"] for e in data.get("events", []) if e.get("finished")]
-    return max(finished_ids) if finished_ids else None
+def get_current_gameweek() -> int | None:
+    """The gameweek whose deadline passed most recently, per `bootstrap-static`'s
+    `events` array, or None before the first deadline of the season.
+
+    Deliberately NOT "the last finished gameweek": squads are locked and public
+    from the deadline on, while `finished` can stay False for days. Reading the
+    finished one planned the next gameweek's transfers from a squad two
+    deadlines old."""
+    events = get_bootstrap_static().get("events", [])
+    current = [e["id"] for e in events if e.get("is_current")]
+    finished = [e["id"] for e in events if e.get("finished")]
+    return max(current or finished, default=None)
 
 
 def get_entry(entry_id: int) -> EntrySummary | None:

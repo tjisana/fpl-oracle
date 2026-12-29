@@ -181,8 +181,8 @@ class SolverOutcome(BaseModel):
 
 
 class MySquadSummary(BaseModel):
-    """What the owner actually owns, as of the current completed
-    gameweek, plus how they're doing — attached to `RunRecord` for the
+    """What the owner actually owns, as of the latest
+    deadline, plus how they're doing — attached to `RunRecord` for the
     transfer recommender (a separate, not-yet-built task) to consume.
 
     OBSERVATIONAL ONLY. Nothing here feeds the solver, consensus scoring,
@@ -193,14 +193,16 @@ class MySquadSummary(BaseModel):
 
     entry_id: int
     team_name: str
-    gameweek: int = Field(description="the current completed gameweek this squad was fetched for")
+    gameweek: int = Field(
+        description="the gameweek this squad is from: the latest one that was not a Free Hit"
+    )
     players: list[OwnedPlayer] = Field(
         description="all 15 owned players, with position/bench flags"
     )
     bank: int = Field(description="tenths of a million, matching now_cost's convention")
     team_value: int = Field(description="total squad value, tenths of a million")
     free_transfers: int | None = Field(
-        description="derived free transfers available for gameweek + 1; None if undeterminable"
+        description="derived free transfers available for the next deadline; None if undeterminable"
     )
     free_transfers_note: str = Field(description="how free_transfers was derived, or why it's None")
     overall_rank: int | None
@@ -266,10 +268,10 @@ class RunRecord(BaseModel):
     my_squad: MySquadSummary | None = Field(
         default=None,
         description=(
-            "the owner's actual squad for the current completed gameweek, plus overall "
+            "the owner's actual squad after the latest deadline, plus overall "
             "rank/points and private-league standings (Job 2, ROADMAP.md 'My-squad "
             "awareness') — OBSERVATIONAL ONLY, never fed into the solver/consensus above. "
-            "None when FPL_ENTRY_ID isn't configured, no gameweek has completed yet, the "
+            "None when FPL_ENTRY_ID isn't configured, no gameweek has started yet, the "
             "picks aren't public yet, or the fetch failed — see my_squad_note for which. "
             "Defaults to None so run.json files written before this field existed still parse."
         ),
@@ -852,7 +854,7 @@ def fetch_my_squad_summary(player_db: PlayerDB) -> tuple[MySquadSummary | None, 
     """Best-effort, network-touching fetch of the owner's my-squad
     summary for `run_pipeline`'s `my_squad_fn` seam. NEVER raises — Job
     2's degrade-gracefully requirement: a missing `FPL_ENTRY_ID`, an
-    entry with no completed gameweek yet, or any fetch failure all return
+    entry with no gameweek played yet, or any fetch failure all return
     `(None, <reason>)` rather than costing the run its squad/report.
     """
     try:
@@ -867,9 +869,9 @@ def fetch_my_squad_summary(player_db: PlayerDB) -> tuple[MySquadSummary | None, 
         return None, f"FPL_ENTRY_ID is malformed ({e}) — my-squad section skipped"
 
     try:
-        gameweek = fpl_client.get_current_completed_gameweek()
+        gameweek = fpl_client.get_current_gameweek()
         if gameweek is None:
-            return None, "no gameweek has completed yet — my-squad section skipped"
+            return None, "no gameweek has started yet — my-squad section skipped"
 
         # Distinguish "wrong id" from "right id, picks not public yet".
         # fetch_my_squad tries picks first and falls back to a placeholder
@@ -898,7 +900,7 @@ def fetch_my_squad_summary(player_db: PlayerDB) -> tuple[MySquadSummary | None, 
         summary = MySquadSummary(
             entry_id=entry_id,
             team_name=squad.team_name,
-            gameweek=gameweek,
+            gameweek=squad.gameweek,
             players=squad.players,
             bank=squad.bank,
             team_value=squad.team_value,
@@ -909,7 +911,7 @@ def fetch_my_squad_summary(player_db: PlayerDB) -> tuple[MySquadSummary | None, 
             private_leagues=private_leagues,
             started_event=started_event,
         )
-        return summary, f"fetched squad for GW{gameweek}"
+        return summary, f"fetched squad for GW{squad.gameweek}"
     except Exception as e:  # noqa: BLE001 - my-squad must never cost the run its squad
         logger.warning("pipeline: my-squad fetch failed: %s", e)
         return None, f"my-squad fetch failed: {e}"

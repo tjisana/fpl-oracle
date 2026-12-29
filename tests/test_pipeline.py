@@ -1644,7 +1644,7 @@ class TestFetchMySquadSummary:
 
     def test_no_completed_gameweek_returns_none_with_a_note(self, monkeypatch) -> None:
         monkeypatch.setenv("FPL_ENTRY_ID", "123")
-        monkeypatch.setattr(pipeline.fpl_client, "get_current_completed_gameweek", lambda: None)
+        monkeypatch.setattr(pipeline.fpl_client, "get_current_gameweek", lambda: None)
         db = _make_db(_legal_pool())
 
         result, note = pipeline.fetch_my_squad_summary(db)
@@ -1654,7 +1654,7 @@ class TestFetchMySquadSummary:
 
     def test_entry_id_matches_no_manager_returns_none_with_a_note(self, monkeypatch) -> None:
         monkeypatch.setenv("FPL_ENTRY_ID", "999999")
-        monkeypatch.setattr(pipeline.fpl_client, "get_current_completed_gameweek", lambda: 1)
+        monkeypatch.setattr(pipeline.fpl_client, "get_current_gameweek", lambda: 1)
         monkeypatch.setattr(pipeline.fpl_client, "get_entry", lambda entry_id: None)
         db = _make_db(_legal_pool())
 
@@ -1665,7 +1665,7 @@ class TestFetchMySquadSummary:
 
     def test_picks_not_public_yet_returns_none_with_a_note(self, monkeypatch) -> None:
         monkeypatch.setenv("FPL_ENTRY_ID", "123")
-        monkeypatch.setattr(pipeline.fpl_client, "get_current_completed_gameweek", lambda: 1)
+        monkeypatch.setattr(pipeline.fpl_client, "get_current_gameweek", lambda: 1)
         monkeypatch.setattr(
             pipeline.fpl_client, "get_entry", lambda entry_id: _entry_summary(entry_id)
         )
@@ -1684,7 +1684,7 @@ class TestFetchMySquadSummary:
         def boom():
             raise RuntimeError("connection reset by peer")
 
-        monkeypatch.setattr(pipeline.fpl_client, "get_current_completed_gameweek", boom)
+        monkeypatch.setattr(pipeline.fpl_client, "get_current_gameweek", boom)
         db = _make_db(_legal_pool())
 
         result, note = pipeline.fetch_my_squad_summary(db)
@@ -1701,7 +1701,7 @@ class TestFetchMySquadSummary:
         from fpl_oracle.fpl.entry import MySquad
 
         monkeypatch.setenv("FPL_ENTRY_ID", "123")
-        monkeypatch.setattr(pipeline.fpl_client, "get_current_completed_gameweek", lambda: 1)
+        monkeypatch.setattr(pipeline.fpl_client, "get_current_gameweek", lambda: 1)
         monkeypatch.setattr(
             pipeline.fpl_client,
             "get_entry",

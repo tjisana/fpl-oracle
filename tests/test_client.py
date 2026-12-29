@@ -300,8 +300,8 @@ class TestEntryLeaguesAndPoints:
         assert entry.private_leagues == []
 
 
-class TestCurrentCompletedGameweek:
-    def test_returns_the_highest_finished_event_id(self, tmp_path: Path, monkeypatch) -> None:
+class TestCurrentGameweek:
+    def test_returns_the_current_event_id(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.setattr(client, "CACHE_DIR", tmp_path)
         payload = {
             "teams": [],
@@ -314,27 +314,35 @@ class TestCurrentCompletedGameweek:
         }
         monkeypatch.setattr(client.httpx, "get", lambda url, **kw: _FakeResponse(payload))
 
-        assert client.get_current_completed_gameweek() == 2
+        assert client.get_current_gameweek() == 2
 
-    def test_no_finished_gameweeks_returns_none(self, tmp_path: Path, monkeypatch) -> None:
+    def test_counts_a_gameweek_still_being_played(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.setattr(client, "CACHE_DIR", tmp_path)
         payload = {
             "teams": [],
             "elements": [],
             "events": [
-                {"id": 1, "finished": False, "is_current": True, "is_next": False},
+                {"id": 1, "finished": True, "is_current": False, "is_next": False},
+                {"id": 2, "finished": False, "is_current": True, "is_next": False},
             ],
         }
         monkeypatch.setattr(client.httpx, "get", lambda url, **kw: _FakeResponse(payload))
 
-        assert client.get_current_completed_gameweek() is None
+        assert client.get_current_gameweek() == 2
+
+    def test_before_the_first_deadline_returns_none(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr(client, "CACHE_DIR", tmp_path)
+        payload = {"events": [{"id": 1, "finished": False, "is_current": False, "is_next": True}]}
+        monkeypatch.setattr(client.httpx, "get", lambda url, **kw: _FakeResponse(payload))
+
+        assert client.get_current_gameweek() is None
 
     def test_missing_events_key_returns_none(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.setattr(client, "CACHE_DIR", tmp_path)
         payload = {"teams": [], "elements": []}
         monkeypatch.setattr(client.httpx, "get", lambda url, **kw: _FakeResponse(payload))
 
-        assert client.get_current_completed_gameweek() is None
+        assert client.get_current_gameweek() is None
 
 
 @pytest.mark.network

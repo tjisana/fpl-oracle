@@ -95,6 +95,14 @@ REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 CHUNK_SECONDS = 30 * 60
 CHUNK_SPACING_SECONDS = 60.0
 
+# Gemini sometimes stops early and returns a well-formed fragment: on
+# 2026-12-29 a 30-minute video came back as 556 words. Of 154 stored
+# transcripts, 152 had at least 133 words a minute; the other two (18 and 79)
+# look cut. Windows too short to judge (a tail of outro
+# music) are let through.
+MIN_WORDS_PER_MINUTE = 100
+MIN_JUDGED_SECONDS = 3 * 60
+
 # Sanity ceiling, not a quota: nobody's team reveal is a three-hour stream,
 # and a 3 h video is six chunks / six minutes of wall clock. Raise it with
 # the environment variable if a creator's format ever warrants it.
@@ -298,6 +306,10 @@ def chunk_windows(
     return windows
 
 
+class CutShortError(ValueError):
+    """Gemini returned far fewer words than the video can hold."""
+
+
 class _GateAbortedError(Exception):
     """Internal: `before_request` raised; unwrapped and re-raised as-is."""
 
@@ -327,6 +339,7 @@ def _read_window(
     window: tuple[float, float] | None,
     part: tuple[int, int] | None,
     *,
+    duration_seconds: float | None = None,
     model: str = MODEL,
     api_key_env: str = GEMINI_API_KEY_ENV_VAR,
     max_attempts: int | None = None,
@@ -404,6 +417,14 @@ def _read_window(
             )
             if not any(seg.text.strip() for seg in wire.segments):
                 raise ValueError("Gemini returned zero usable segments")
+            covered = window[1] - window[0] if window is not None else duration_seconds
+            words = sum(len(seg.text.split()) for seg in wire.segments)
+            if (
+                covered is not None
+                and covered >= MIN_JUDGED_SECONDS
+                and words < MIN_WORDS_PER_MINUTE * covered / 60
+            ):
+                raise CutShortError(f"only {words} words for {covered / 60:.0f} minutes")
             return wire
         except _GateAbortedError as aborted:
             assert aborted.__cause__ is not None
@@ -468,6 +489,7 @@ def read_video_via_gemini(
             video_id,
             window,
             part,
+            duration_seconds=duration_seconds,
             model=model,
             api_key_env=api_key_env,
             max_attempts=max_attempts,

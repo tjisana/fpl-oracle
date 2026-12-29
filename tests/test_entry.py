@@ -347,6 +347,37 @@ class TestFetchMySquadPreDeadline:
         assert result is None
 
 
+class TestFetchMySquadAfterFreeHit:
+    """FPL gives the previous squad back after a Free Hit gameweek."""
+
+    @pytest.mark.parametrize(
+        ("free_hits", "held"), [(set(), 18), ({18}, 17), ({17, 18}, 16), ({16}, 18)]
+    )
+    def test_uses_the_last_squad_that_was_not_a_free_hit(
+        self, player_db: PlayerDB, monkeypatch, free_hits: set[int], held: int
+    ) -> None:
+        def picks(_entry_id: int, gw: int) -> client.PicksResponse:
+            payload = _picks_payload(active_chip="freehit" if gw in free_hits else None)
+            payload["entry_history"] = {**payload["entry_history"], "event": gw, "bank": gw}
+            return client.PicksResponse.model_validate(payload)
+
+        targets: list[int] = []
+
+        def free_transfers(_entry_id: int, target_gameweek: int) -> entry.FreeTransferResult:
+            targets.append(target_gameweek)
+            return entry.FreeTransferResult(free_transfers=2, note="")
+
+        monkeypatch.setattr(client, "get_picks", picks)
+        monkeypatch.setattr(client, "get_entry", lambda _i: None)
+        monkeypatch.setattr(entry, "fetch_free_transfers", free_transfers)
+
+        squad = entry.fetch_my_squad(entry_id=42, gameweek=18, player_db=player_db)
+
+        assert squad is not None
+        assert (squad.gameweek, squad.bank) == (held, held)
+        assert targets == [19]  # always for the next deadline
+
+
 # ---------------------------------------------------------------------
 # client.get_transfers
 # ---------------------------------------------------------------------

@@ -458,6 +458,16 @@ histories stay on record. 14 active creators from GW5.
 - `web/src/data/planning.ts` had never been committed: `.gitignore` ignored every
   `data/` folder, so `web/` did not build from a clean clone. The rule now covers
   only the root `data/`, and the type lives in `web/src/planning.ts`.
-- Found, not fixed: after a Free Hit the pipeline solves from the Free Hit squad
-  (`fetch_my_squad` takes the last gameweek's picks as they are), though FPL
-  gives the old squad back. The site hides that transfer advice.
+- [x] Dark theme, at the owner's request.
+
+## Engine fixes (2026-12-28/29)
+
+- [x] After a Free Hit, the squad is the one before it, which FPL gives back.
+- [x] The squad is read from the latest deadline, not the last *finished*
+      gameweek, which could be two deadlines old.
+- [x] A Gemini transcript with under 100 words a minute is a failed read and is
+      retried. FPL Dylan's GW18 transfer tips video had been stored as 556 words
+      for 30 minutes. That stored copy was not re-read: his later team selection
+      video, read in full, is the one that counts.
+- [ ] Deploy `FplOracleAutopilot` and the picks stack: the cloud jobs run the
+      old code until then. Needs the owner's AWS sign-in, before 1 Jan 18:30 UTC.

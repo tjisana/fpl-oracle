@@ -47,11 +47,11 @@ export async function loadMove(now = new Date()): Promise<Move | null> {
 
 /** A Free Hit squad lasts one gameweek, then the one before it comes back. */
 async function ownedAfter(gameweek: number): Promise<Owned | null> {
-  const last = await fpl.picks(entryId(), gameweek).catch(ifMissing)
-  if (!last) return null
-  const wasFreeHit = last.active_chip === 'freehit'
-  const kept = wasFreeHit ? await fpl.picks(entryId(), gameweek - 1) : last
-  return { ids: new Set(kept.picks.map((p) => p.element)), gameweek, wasFreeHit }
+  const kept = await fpl.picks(entryId(), gameweek).catch(ifMissing)
+  if (!kept) return null
+  // The two halves' Free Hits can fall in consecutive gameweeks.
+  if (kept.active_chip === 'freehit' && gameweek > 1) return ownedAfter(gameweek - 1)
+  return { ids: new Set(kept.picks.map((p) => p.element)), gameweek }
 }
 
 /** FPL answers 404 for a team's picks until it opens the gameweek. */

@@ -1008,6 +1008,7 @@ class FakeGoogleClient:
 
     def __init__(self, script: list[object]) -> None:
         self.script = script
+        self.text = "word " * 5000  # a plausible half hour of speech
         self.models_called: list[str] = []
         client = self
 
@@ -1025,7 +1026,7 @@ class FakeGoogleClient:
 
                 return _Resp(
                     gt._WireTranscript(
-                        language="en", segments=[gt._WireSegment(start_seconds=0, text="hi")]
+                        language="en", segments=[gt._WireSegment(start_seconds=0, text=client.text)]
                     )
                 )
 
@@ -1059,6 +1060,29 @@ class TestRealSeamEndToEnd:
         assert used(cfg) == 2 and used(cfg, model="gemini-other") == 2
         vs = state_of(cfg).videos["vid-a"]
         assert vs.status == "ok" and (vs.source or "").startswith("gemini:gemini-other")
+
+    def test_a_transcript_cut_short_is_retried_then_handed_on_and_never_stored(
+        self, config: h.HarvestConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fpl_oracle.ingest import gemini_transcripts as gt
+
+        fake = FakeGoogleClient([])
+        fake.text = "only a fragment"
+        monkeypatch.setattr(gt, "_client", lambda *_a: fake)
+        monkeypatch.setattr(gt, "max_video_seconds", lambda: 3 * 3600)
+        clock = Clock()
+        h.run_harvest(
+            9,
+            [target("a", 0.9, duration=1200)],
+            FAR_DEADLINE,
+            config.model_copy(update={"gemini_daily_limits": {MODEL: 5}}),
+            now=clock.now,
+            sleep=clock.sleep,
+            caption_reader=FakeCaptions(),
+        )
+        assert fake.models_called == [MODEL, MODEL]
+        assert 65.0 in clock.sleeps
+        assert state_of(config).videos["vid-a"].source == "youtube-captions"
 
 
 class TestClassifyShapes:

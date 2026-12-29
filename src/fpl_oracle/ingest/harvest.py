@@ -78,6 +78,7 @@ from fpl_oracle.ingest.gemini_transcripts import (
     CHUNK_SECONDS,
     GEMINI_API_KEY_ENV_VAR,
     GEMINI_FREE_API_KEY_ENV_VAR,
+    CutShortError,
     VideoTooLongError,
     free_only_enabled,
     gemini_api_key_present,
@@ -580,10 +581,13 @@ def default_caption_reader(video_id: str) -> Transcript | None:
 
 
 def _retry_delay(error: Exception, attempt: int) -> float | None:
-    """Gemini retry policy: ONLY a per-minute 429 earns a retry, once (the
-    first attempt of a window), after one quota window's sleep. 503s and
-    everything else are not retried in-run."""
-    if attempt == 1 and classify_gemini_error(error) is GeminiFailure.RATE_MINUTE:
+    """Gemini retry policy: ONLY a per-minute 429 or a transcript cut short earns
+    a retry, once (the first attempt of a window), after one quota window's
+    sleep. 503s and everything else are not retried in-run."""
+    if attempt == 1 and (
+        isinstance(error, CutShortError)
+        or classify_gemini_error(error) is GeminiFailure.RATE_MINUTE
+    ):
         return PER_MINUTE_429_SLEEP_SECONDS
     return None
 
