@@ -17,21 +17,15 @@ cheap feasibility filler it should be. The small BENCH_WEIGHT term keeps
 the bench from being arbitrary (a backed £4.5m defender beats an
 unbacked one) without pretending to model autosub value.
 
-THE OBJECTIVE COEFFICIENT is price-anchored:
+THE OBJECTIVE COEFFICIENT is the creators' template:
 
-    coef_p = price_m(p) + CONSENSUS_WEIGHT * band_score(p)
+    coef_p = template(p) + FORM_WEIGHT * form(p), scaled by availability
 
-Price is the game designers' own public expected-points prior, and it is
-the one cross-band yardstick creator herding cannot distort. Consensus
-then perturbs a player by at most CONSENSUS_WEIGHT (one band width), so
-a well-backed £4.5m enabler tops out around 5.5 — best-in-class, never
-"better than Haaland". That is what lets band-relative scores drive a
-single comparable objective without re-introducing the cross-band
-comparison the bands exist to prevent.
-
-Rejected alternative: using band_score alone as the coefficient. Every
-band's best player scores ~1.0, so price carries no value at all and the
-optimum is a squad of band-winners with tens of millions unspent.
+`template` is the 0-1 share of creators on the player. Form is only a
+tie-breaker. Price is a budget limit and nothing else: anchoring on it, as this
+module once did, ranked transfers no better than chance over GW1-17 (PLAN.md,
+"Half-season review"). Money can be left unspent; that is a fact about who
+creators back, not a fault.
 
 CONSTRAINTS ARE FOR RULES, PREFERENCES ARE FOR SCORES. Hard constraints
 here are only the actual game rules (squad size, positional quotas,
@@ -64,11 +58,13 @@ MAX_PER_CLUB = 3
 XI_SIZE = 11
 XI_MIN: dict[Position, int] = {Position.GK: 1, Position.DEF: 3, Position.FWD: 1}
 XI_MAX: dict[Position, int] = {Position.GK: 1}
+# XI_MIN plus the two midfielders that five defenders and three forwards leave.
+_XI_FILL: dict[Position, int] = {**XI_MIN, Position.MID: 2}
 
-# £m-equivalent that full consensus support is worth. One band width, so
-# consensus can promote a player past at most one price bracket — the
-# cleanest rule to defend in the report.
-CONSENSUS_WEIGHT = 1.0
+# What a player in the best possible form adds, as a share of creators. Less than
+# one of nineteen creators owning him (half of 1/19), so it only splits near-ties.
+FORM_WEIGHT = 0.02
+FULL_FORM = 10.0
 
 # Bench players count this much in the objective. Non-zero so the bench
 # isn't arbitrary; small so it never justifies real spending.
@@ -81,6 +77,7 @@ class SquadPlayer(BaseModel):
     price_m: float
     position: Position
     band_score: float
+    template: float = Field(default=0.0, description="see `PlayerScore.template`")
     coefficient: float
 
 
@@ -113,18 +110,39 @@ class InfeasibleSquadError(RuntimeError):
 def coefficient(
     player: Player, score: PlayerScore | None, availability_multiplier: float = 1.0
 ) -> float:
-    """Objective coefficient: price anchor plus bounded consensus lift,
-    scaled by availability.
+    """Creators' template share plus a small form tie-breaker, scaled by
+    availability.
 
     `availability_multiplier` is the DOUBTFUL discount from
-    `fpl.availability` (a 75%-chance player carries 0.75). Applying it here
-    is what makes the skill's "doubtful players get capped/excluded" rule
-    real — excluded players never reach the pool, and doubtful ones reach
-    it worth proportionally less. Defaults to 1.0 so a caller with no
-    verdicts behaves exactly as before.
+    `fpl.availability` (a 75%-chance player carries 0.75). Excluded players
+    never reach the pool. Defaults to 1.0 for a caller with no verdicts.
     """
-    band_score = score.band_score if score else 0.0
-    return (player.price_m + CONSENSUS_WEIGHT * band_score) * availability_multiplier
+    template = score.template if score else 0.0
+    form = min(1.0, max(0.0, player.form / FULL_FORM))
+    return (template + FORM_WEIGHT * form) * availability_multiplier
+
+
+def squad_value(squad: list[tuple[Position, float]]) -> float:
+    """What a squad is worth on the solver's objective: its best legal XI in
+    full, everyone else at BENCH_WEIGHT. Takes (position, coefficient) pairs.
+
+    Filling the formation minimums and then the best outfielders left is
+    optimal, because no position has a maximum the squad quotas do not set."""
+    by_position: dict[Position, list[float]] = {p: [] for p in Position}
+    for position, coef in squad:
+        by_position[position].append(coef)
+    xi: list[float] = []
+    rest: list[float] = []
+    for position, coefs in by_position.items():
+        coefs.sort(reverse=True)
+        minimum = _XI_FILL[position]
+        xi += coefs[:minimum]
+        if position is not Position.GK:
+            rest += coefs[minimum:]
+    rest.sort(reverse=True)
+    xi += rest[: XI_SIZE - sum(_XI_FILL.values())]
+    total = sum(coef for _, coef in squad)
+    return sum(xi) + BENCH_WEIGHT * (total - sum(xi))
 
 
 def _solver() -> pulp.LpSolver:
@@ -260,6 +278,7 @@ def build_squad(
             price_m=by_id[pid].price_m,
             position=by_id[pid].position,
             band_score=scores[pid].band_score if pid in scores else 0.0,
+            template=scores[pid].template if pid in scores else 0.0,
             coefficient=coefficients[pid],
         )
         for pid, in_squad in x_values.items()

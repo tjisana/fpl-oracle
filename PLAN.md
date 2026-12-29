@@ -475,7 +475,7 @@ histories stay on record. 14 active creators from GW5.
       an extra channel is read; on a creator's main channel it is still skipped.
       Only discovery and extraction use extra channels, not `warm_cache`,
       `run_ingest` or the season-review harvest.
-- [ ] Deploy `FplOracleAutopilot` and the picks stack: the cloud jobs run the
+- [ ] Deploy `FplOracleAutopilot` and the picks stack (template first included): the cloud jobs run the
       old code until then. Needs the owner's AWS sign-in, before 1 Jan 18:30 UTC.
 
 ## Half-season review (GW1-17, 2026-12-29)
@@ -497,5 +497,14 @@ averaged 1,104. Findings, from public FPL data and our stored runs:
 - We heard 62% of each creator's real 15 from videos (keepers 49%, defenders 61%).
   Their actual teams are public after each deadline and are not used.
 - Creator weights barely tracked this season's points (correlation 0.2, n=19).
-- [ ] Proposed, awaiting the owner: use creators' actual teams as a signal, and
-      take price out of the transfer ranking.
+- [x] Template first (owner approved 2026-12-29). `consensus/template.py`: a
+      player's score is the average of the share of creators who own him (real
+      squads after the last deadline, Free Hits undone) and the share backing him
+      in this week's videos, less those selling. FPL form only splits near-ties;
+      price is only the budget limit. The transfer advice closes the biggest gap
+      first, can plan each banked free transfer, and never advises a -4.
+      Replayed through the real module over GW1-17 (25 lightly nudged runs, mean):
+      1,090 against 1,024 from GW1, 773 against 736 from GW5, 570 against 553 from
+      GW8, 409 against 379 from GW11. One season, and the rule was chosen on the
+      same weeks, so expect less. Weighting creators by overall rank did not help.
+- [ ] Still open: using the last places in the squad to beat league rivals.

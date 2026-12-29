@@ -169,6 +169,7 @@ class Player(BaseModel):
     now_cost: int  # tenths of a million, e.g. 55 == £5.5m
     status: str
     chance_of_playing_next_round: int | None
+    form: float = 0.0  # FPL's points per match over the last 30 days
 
     @property
     def full_name(self) -> str:
@@ -510,6 +511,7 @@ class PlayerDB:
                 now_cost=e["now_cost"],
                 status=e["status"],
                 chance_of_playing_next_round=e.get("chance_of_playing_next_round"),
+                form=float(e.get("form") or 0),
             )
             players[player.player_id] = player
             player_metaphones[player.player_id] = (

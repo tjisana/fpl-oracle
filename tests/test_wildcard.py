@@ -33,6 +33,7 @@ def _player(pid: int, pos: Position = Position.MID, price_m: float = 4.0, team: 
         now_cost=int(price_m * 10),
         status="a",
         chance_of_playing_next_round=None,
+        form=price_m,
     )
 
 
@@ -52,6 +53,8 @@ def _score(pid: int, band_score: float = 0.0, backers: int = 1, detractors: int 
         backers=backers,
         detractors=detractors,
         votes=[],
+        template=band_score,
+        supporters=backers,
     )
 
 

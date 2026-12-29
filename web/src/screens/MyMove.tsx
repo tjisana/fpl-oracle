@@ -96,7 +96,7 @@ export function MyMove({ move }: { move: Move | null }) {
 
 function transferLabel(t: NonNullable<Move['transfer']>): string {
   if (t.verdict === 'ROLL' || !t.out || !t.in) return t.freeTransfers === 0 ? 'No transfer worth a hit' : 'Keep the free transfer'
-  return `${t.out} out, ${t.in} in. ${count(t.backers, 'creator')} for it`
+  return `${t.out} out, ${t.in} in. ${count(t.backers, 'creator')} on ${t.in}`
 }
 
 function chipLabel(move: Move): string {

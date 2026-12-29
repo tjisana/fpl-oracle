@@ -32,6 +32,7 @@ from fpl_oracle.extract.schemas import (
     VideoExtraction,
 )
 from fpl_oracle.fpl.client import EntrySummary
+from fpl_oracle.fpl.creator_teams import CreatorTeam
 from fpl_oracle.fpl.players import Player, PlayerDB, Position
 from fpl_oracle.pipeline import (
     NoConsensusEvidenceError,
@@ -1838,3 +1839,34 @@ class TestOneVotePerCreator:
         loaded, _ = _load_extractions(directory, 1)
         plans = [p for item in _latest_view(loaded) for p in item[2].extraction.chip_plans]
         assert [p.target_gameweek for p in plans] == [3]
+
+
+class TestCreatorTeamsInTheTemplate:
+    def _run(self, tmp_path: Path, creator_teams_fn) -> pipeline.PipelineResult:
+        extractions_dir = tmp_path / "extractions"
+        extractions_dir.mkdir()
+        _write_extraction(extractions_dir, "andy", "v1", [_pick(1)])
+        return run_pipeline(
+            extractions_dir=extractions_dir,
+            runs_dir=tmp_path / "runs",
+            player_db=_make_db(_legal_pool()),
+            registry=[_creator("andy")],
+            report_fn=_fake_report_fn,
+            my_squad_fn=None,
+            creator_teams_fn=creator_teams_fn,
+        )
+
+    def test_real_squads_reach_the_scores_and_the_run_record(self, tmp_path: Path) -> None:
+        teams = [CreatorTeam(creator_id=f"c{i}", gameweek=17, player_ids=[1, 2]) for i in range(5)]
+        result = self._run(tmp_path, lambda _creators, _gameweek: teams)
+        assert result.scores[2].owners == 5
+        assert result.scores[2].template == pytest.approx(0.5)
+        assert result.record.template_teams == teams
+
+    def test_a_failed_fetch_falls_back_to_the_videos(self, tmp_path: Path) -> None:
+        def boom(_creators, _gameweek):
+            raise RuntimeError("FPL is down")
+
+        result = self._run(tmp_path, boom)
+        assert result.scores[1].template == pytest.approx(1.0)
+        assert result.record.template_teams == []

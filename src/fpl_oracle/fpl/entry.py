@@ -50,6 +50,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field
 
 from fpl_oracle.fpl import client
+from fpl_oracle.fpl.creator_teams import held_picks
 from fpl_oracle.fpl.players import PlayerDB, Position
 
 logger = logging.getLogger(__name__)
@@ -241,12 +242,7 @@ def fetch_my_squad(entry_id: int, gameweek: int, player_db: PlayerDB) -> MySquad
     without one, and the returned `gameweek` says which. Free transfers are
     still counted up to `gameweek + 1`.
     """
-    held = gameweek
-    picks = client.get_picks(entry_id, held)
-    # A loop, because the two halves' Free Hits can fall in consecutive gameweeks.
-    while picks is not None and picks.active_chip == "freehit" and held > 1:
-        held -= 1
-        picks = client.get_picks(entry_id, held)
+    picks = held_picks(entry_id, gameweek)
     if picks is None:
         return None
 
@@ -257,7 +253,7 @@ def fetch_my_squad(entry_id: int, gameweek: int, player_db: PlayerDB) -> MySquad
 
     return build_my_squad(
         entry_id=entry_id,
-        gameweek=held,
+        gameweek=picks.entry_history.event,
         team_name=team_name,
         picks=picks,
         player_db=player_db,

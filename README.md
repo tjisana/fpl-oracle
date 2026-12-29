@@ -36,7 +36,7 @@ optimal answer under hard constraints). Neither is asked to do the other's job.
           │
           ▼  every player name matched against the official FPL database
  ┌──────────────────┐
- │ CONSENSUS + ILP  │   weighted votes, scored within price bands
+ │ CONSENSUS + ILP  │   share of creators owning + backing each player
  │      (math)      │   → injury/availability veto
  └────────┬─────────┘   → PuLP solver picks the optimal 15 under
           │               £100m / 2-5-5-3 / max 3 per club
@@ -62,9 +62,10 @@ Even if you don't care about football, these are the parts that generalise.
 - **Opinions aggregate; facts veto.** A confident Tuesday recommendation cannot
   outvote a Thursday injury. Availability is a hard pre-solver filter fed by
   the FPL API's own flags, not another opinion in the pile.
-- **Votes compete inside price bands.** Eighteen votes for a £4.0m defender
-  means "the best budget option", not "better than Haaland". Scoring is
-  relative to a player's position and price bucket.
+- **Watch what creators do, not only what they say.** Their real squads are
+  public after every deadline, so a player's score is half ownership, half this
+  week's videos. Price is a budget limit, never a reason to pick someone: a
+  half-season backtest showed price-led ranking did no better than chance.
 - **Captaincy is its own election.** The armband doubles a score, so it's worth
   more than any single squad slot, and the best captain isn't just the best
   player. Captain votes are counted separately and then constrain the solver.

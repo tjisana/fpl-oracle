@@ -234,14 +234,14 @@ def _squad_row(
     fpl_player = db.get(player.player_id)
     team_short = fpl_player.team_short if fpl_player is not None else "?"
     score = scores.get(player.player_id)
-    backers = score.backers if score is not None else 0
+    backers = score.supporters if score is not None else 0
     detractors = score.detractors if score is not None else 0
     return [
         _row_name(player, db, record),
         team_short,
         player.position.value,
         f"{player.price_m:.1f}",
-        f"{player.band_score:.2f}",
+        f"{player.template:.0%}",
         str(backers),
         str(detractors),
         _availability_cell(availability.get(player.player_id)),
@@ -249,10 +249,10 @@ def _squad_row(
 
 
 def _sorted_group(players: list[SquadPlayer]) -> list[SquadPlayer]:
-    """Position order (GK, DEF, MID, FWD) then descending band_score;
+    """Position order (GK, DEF, MID, FWD) then descending template share;
     `player_id` is the final tie-break so equal-scored players always
     land in the same order."""
-    return sorted(players, key=lambda p: (_POSITION_ORDER[p.position], -p.band_score, p.player_id))
+    return sorted(players, key=lambda p: (_POSITION_ORDER[p.position], -p.template, p.player_id))
 
 
 def _render_squad_tables(
@@ -267,7 +267,7 @@ def _render_squad_tables(
         "Team",
         "Pos",
         "Price",
-        "Band Score",
+        "Template",
         "Backers",
         "Detractors",
         "Availability",
@@ -993,7 +993,7 @@ def _render_transfer(record: RunRecord, creators_by_id: dict[str, str]) -> list[
             (
                 "Ranked by the same yardstick, restricted to moves at least three "
                 "creators back. This system will not tell you a hit pays for itself — "
-                "consensus scores are band-relative and carry no points unit, so any "
+                "these numbers are shares of creators and carry no points unit, so any "
                 "such claim would be invented. Shown so the judgement is yours to make "
                 "on the evidence rather than blocked by a missing number."
             ),
@@ -1023,10 +1023,8 @@ def _render_transfer(record: RunRecord, creators_by_id: dict[str, str]) -> list[
             "### Worth considering, not recommended",
             "",
             (
-                "These have real creator backing but would cost a \u22124, and this "
-                "system deliberately will not price a hit: consensus scores are "
-                "band-relative and carry no points unit, so any 'worth it' threshold "
-                "would be invented. Your call, with the evidence above."
+                "These have real creator backing but add too little to be worth this "
+                "week's free transfer. Your call, with the evidence above."
             ),
             "",
         ]
@@ -1036,6 +1034,9 @@ def _render_transfer(record: RunRecord, creators_by_id: dict[str, str]) -> list[
             )
         lines.append("")
 
+    n = len(record.template_teams)
+    source = f"{n} creators' real squads and" if n else "no creator squads, only"
+    lines += [f"_Ranked on {source} this week's videos._", ""]
     lines += [f"_Free transfers: {rec.free_transfers}. Pricing: {rec.pricing_note}_", ""]
     lines += [_SOLVER_SQUAD_CAVEAT, ""]
     return lines
@@ -1050,7 +1051,7 @@ _TRANSFERS_EQUIVALENT_CAP = 20
 
 def _render_wildcard_gap(record: RunRecord, db: PlayerDB) -> list[str]:
     """How far the owner's actual squad sits from the solver's £100m
-    squad, on the same coefficient yardstick the transfer section above
+    squad, on the same template yardstick the transfer section above
     uses. Observational — see `solver.wildcard`."""
     gap = record.wildcard_gap
     if gap is None:
@@ -1086,9 +1087,9 @@ def _render_wildcard_gap(record: RunRecord, db: PlayerDB) -> list[str]:
 
     if gap.unbacked_owned_ids:
         unbacked_names = ", ".join(_player_name(db, pid) for pid in gap.unbacked_owned_ids)
-        sentence += f" Owned players with no creator backing this week: {unbacked_names}."
+        sentence += f" Players you own that no creator owns or backs: {unbacked_names}."
     else:
-        sentence += " Owned players with no creator backing this week: none."
+        sentence += " Players you own that no creator owns or backs: none."
 
     return [
         "## Wildcard gap",
@@ -1098,8 +1099,7 @@ def _render_wildcard_gap(record: RunRecord, db: PlayerDB) -> list[str]:
         (
             "_Consensus support, not points. Whether a first-half wildcard is worth "
             "spending now is your call; this says how far your squad sits from where "
-            "the creators are converging. Price carries most of this yardstick, so a "
-            "squad worth more than £100m starts ahead before consensus is counted._"
+            "the creators are converging._"
         ),
         "",
     ]

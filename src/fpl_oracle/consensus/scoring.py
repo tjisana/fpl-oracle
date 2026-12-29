@@ -7,9 +7,9 @@ PRICE BANDS. Votes only compare WITHIN a price band, because cheap
 players attract more votes purely by being affordable — 7 creators
 backing a £4.5m keeper means "best budget keeper", never "better than
 Haaland". A band is (position, £1.0m bucket). `band_score` is the
-band-relative number; turning that into a solver objective is the
-SOLVER's job (it anchors on price), not this module's. Keeping the two
-apart is what stops cross-band comparison creeping back in.
+band-relative number, shown to the nuance pass. It does not choose players: the
+solver and the transfer advice rank by `PlayerScore.template`, which
+`consensus/template.py` fills in.
 
 ONE VOTE PER CREATOR PER PLAYER. A creator who says "Haaland is in my
 squad" and later "Haaland is my captain" produced two picks for one
@@ -102,8 +102,8 @@ class CreatorVote(BaseModel):
 
 
 class PlayerScore(BaseModel):
-    """Consensus outcome for one player. `band_score` is the number the
-    solver consumes; `weighted_votes` and `votes` drive the report."""
+    """Consensus outcome for one player. `template` is the number the solver
+    consumes (see `consensus/template.py`); `votes` drive the report."""
 
     player_id: int
     band: str
@@ -112,6 +112,14 @@ class PlayerScore(BaseModel):
     backers: int = Field(description="creators with a positive-valued opinion")
     detractors: int = Field(description="creators with a negative-valued opinion")
     votes: list[CreatorVote]
+    template: float = Field(
+        default=0.0, description="0-1 share of creators on this player, from squads and videos"
+    )
+    owners: int = Field(default=0, description="creators whose real squad holds this player")
+    supporters: int = Field(
+        default=0,
+        description="creators who own or back this player and are not selling or avoiding him",
+    )
 
 
 def vote_value(creator_weight: float, action: PickAction, conviction: int) -> float:

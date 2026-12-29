@@ -195,7 +195,7 @@ class TestBuildUserMessage:
             creator_names={},
         )
         assert "player_id=2" in message
-        assert "no creator votes" in message
+        assert "no creator owns or backs him" in message
 
     def test_is_pure_and_deterministic(self) -> None:
         db = _db([_player(1)])

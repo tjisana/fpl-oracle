@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from collections import Counter
 
 import pytest
@@ -10,9 +11,11 @@ from fpl_oracle.consensus.scoring import PlayerScore
 from fpl_oracle.fpl.players import Player, Position
 from fpl_oracle.solver.squad import (
     BENCH_WEIGHT,
+    POSITION_QUOTA,
     InfeasibleSquadError,
     build_squad,
     coefficient,
+    squad_value,
 )
 
 # THE OFFICIAL FPL RULES, hardcoded on purpose.
@@ -71,21 +74,45 @@ def _score(pid: int, band_score: float) -> PlayerScore:
         backers=1,
         detractors=0,
         votes=[],
+        template=band_score,
+        supporters=1,
     )
 
 
 class TestCoefficient:
-    def test_price_anchored_with_bounded_consensus_lift(self) -> None:
-        p = _player(1, Position.MID, 7.0, 1)
-        assert coefficient(p, None) == pytest.approx(7.0)
-        assert coefficient(p, _score(1, 1.0)) == pytest.approx(8.0)
+    def test_is_the_template_share_and_ignores_price(self) -> None:
+        cheap, dear = _player(1, Position.MID, 4.5, 1), _player(2, Position.MID, 14.0, 1)
+        assert coefficient(cheap, None) == coefficient(dear, None) == 0
+        assert coefficient(cheap, _score(1, 0.6)) == pytest.approx(0.6)
+        assert coefficient(dear, _score(2, 0.6)) == pytest.approx(0.6)
+        assert coefficient(dear, _score(2, 0.6), 0.75) == pytest.approx(0.45)
 
-    def test_consensus_cannot_promote_a_cheap_player_past_a_premium(self) -> None:
-        # THE band-safety property: full consensus is worth one band width,
-        # so a maximally-backed enabler never outranks an unbacked premium.
-        enabler = coefficient(_player(1, Position.GK, 4.5, 1), _score(1, 1.0))
-        premium = coefficient(_player(2, Position.FWD, 15.5, 2), None)
-        assert enabler < premium
+    def test_form_splits_a_tie_but_never_outweighs_a_creator(self) -> None:
+        in_form = _player(1, Position.MID, 7.0, 1).model_copy(update={"form": 40.0})
+        out_of_form = _player(2, Position.MID, 7.0, 1).model_copy(update={"form": -1.0})
+        assert coefficient(in_form, _score(1, 0.5)) > coefficient(out_of_form, _score(2, 0.5))
+        one_creator = 1 / 19 / 2  # one owner, averaged with the video share
+        assert coefficient(in_form, None) < coefficient(out_of_form, _score(2, one_creator))
+
+
+class TestSquadValue:
+    def test_matches_the_best_formation_found_by_trying_them_all(self) -> None:
+        rng = random.Random(1)
+        quota = POSITION_QUOTA.items()
+        for _ in range(50):
+            squad = [(pos, rng.random()) for pos, n in quota for _ in range(n)]
+            by_pos = {p: sorted((c for q, c in squad if q is p), reverse=True) for p, _ in quota}
+            best = max(
+                by_pos[Position.GK][0]
+                + sum(by_pos[Position.DEF][:d])
+                + sum(by_pos[Position.MID][:m])
+                + sum(by_pos[Position.FWD][: 10 - d - m])
+                for d in range(3, 6)
+                for m in range(2, 6)
+                if 1 <= 10 - d - m <= 3
+            )
+            bench = sum(c for _, c in squad) - best
+            assert squad_value(squad) == pytest.approx(best + BENCH_WEIGHT * bench)
 
 
 class TestConstraintsActuallyBind:

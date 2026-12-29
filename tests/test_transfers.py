@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+import pytest
+
 from fpl_oracle.consensus.scoring import PlayerScore
 from fpl_oracle.fpl.availability import Availability, AvailabilityVerdict
 from fpl_oracle.fpl.players import Player, Position
@@ -18,9 +20,11 @@ from fpl_oracle.fpl.selling import (
     season_start_price,
     selling_price,
 )
+from fpl_oracle.solver.squad import BENCH_WEIGHT
 from fpl_oracle.solver.transfers import (
     MIN_BACKERS_TO_RECOMMEND,
     Affordability,
+    TransferRecommendation,
     Verdict,
     build_moves,
     recommend_transfer,
@@ -51,6 +55,8 @@ def _score(pid: int, band_score: float, backers: int = 0, detractors: int = 0) -
         backers=backers,
         detractors=detractors,
         votes=[],
+        template=band_score,
+        supporters=backers,
     )
 
 
@@ -625,3 +631,182 @@ class TestBenchedUnavailableDoesNotForceAMove:
             free_transfers=1,
         )
         assert rec.verdict is Verdict.FORCED_MOVE
+
+
+def _team() -> list[Player]:
+    """A full, legal squad: GK 1-2, DEF 11-15, MID 21-25, FWD 31-33."""
+    ids = {
+        Position.GK: [1, 2],
+        Position.DEF: [11, 12, 13, 14, 15],
+        Position.MID: [21, 22, 23, 24, 25],
+        Position.FWD: [31, 32, 33],
+    }
+    return [_player(i, f"P{i}", pos, 50, team=i) for pos, group in ids.items() for i in group]
+
+
+def _recommend(
+    scores: dict[int, PlayerScore],
+    pool: list[Player],
+    *,
+    bank: int = 0,
+    free_transfers: int = 1,
+    starting: set[int] | None = None,
+    unavailable: tuple[int, ...] = (),
+    prices: dict[int, int] | None = None,
+) -> TransferRecommendation:
+    """Against a full squad whose players all sit at half the creators."""
+    owned = [
+        p.model_copy(update={"now_cost": (prices or {}).get(p.player_id, 50)}) for p in _team()
+    ]
+    return recommend_transfer(
+        owned=owned,
+        pool=pool,
+        scores={p.player_id: _score(p.player_id, 0.5, backers=9) for p in owned} | scores,
+        verdicts={pid: _excluded(pid) for pid in unavailable},
+        pricing=_pricing(owned, bank=bank),
+        free_transfers=free_transfers,
+        starting_player_ids=starting,
+    )
+
+
+class TestTemplateFirst:
+    GAPS: ClassVar = {90: _score(90, 1.0, backers=19), 91: _score(91, 0.8, backers=15)}
+
+    @staticmethod
+    def _pool(cost: int = 50) -> list[Player]:
+        return [
+            _player(90, "Big", Position.MID, cost, team=90),
+            _player(91, "Small", Position.DEF, cost, team=91),
+        ]
+
+    def test_price_does_not_rank_moves(self) -> None:
+        rec = _recommend(
+            {90: _score(90, 0.7, backers=12), 91: _score(91, 0.9, backers=17)},
+            [
+                _player(90, "Dear", Position.MID, 120, team=90),
+                _player(91, "Cheap", Position.MID, 45, team=91),
+            ],
+            bank=200,
+        )
+        assert rec.recommended is not None and rec.recommended.in_name == "Cheap"
+
+    def test_a_new_starter_counts_in_full_even_when_he_replaces_a_bench_player(self) -> None:
+        """P15 is benched on 0. Swapping him for a 0.9 defender puts that
+        defender in the XI and a 0.5 player on the bench."""
+        rec = _recommend(
+            {15: _score(15, 0.0), 90: _score(90, 0.9, backers=17)},
+            [_player(90, "New", Position.DEF, 50, team=90)],
+            starting={p.player_id for p in _team()} - {2, 14, 15, 33},
+        )
+        assert rec.recommended is not None and rec.recommended.out_name == "P15"
+        assert rec.recommended.delta == pytest.approx((0.9 - 0.5) + BENCH_WEIGHT * 0.5)
+
+    def test_a_player_creators_own_but_did_not_mention_can_be_recommended(self) -> None:
+        quiet = _score(90, 0.9).model_copy(update={"supporters": 8})
+        rec = _recommend({90: quiet}, [_player(90, "Quiet", Position.MID, 50, team=90)])
+        assert rec.verdict is Verdict.USE_FREE_TRANSFER
+
+    def test_a_thin_favourite_does_not_hide_a_well_backed_move(self) -> None:
+        rec = _recommend(
+            {90: _score(90, 1.0, backers=1), 91: _score(91, 0.9, backers=17)},
+            [
+                _player(90, "Thin", Position.MID, 50, team=90),
+                _player(91, "Backed", Position.MID, 50, team=91),
+            ],
+        )
+        assert rec.recommended is not None and rec.recommended.in_name == "Backed"
+
+    def test_one_free_transfer_plans_one_move(self) -> None:
+        rec = _recommend(self.GAPS, self._pool(), free_transfers=1)
+        assert rec.recommended is not None and rec.recommended.in_name == "Big"
+        assert rec.follow_ups == []
+
+    def test_spare_free_transfers_go_to_the_next_biggest_gap_then_stop(self) -> None:
+        rec = _recommend(self.GAPS, self._pool(), free_transfers=5)
+        # Only two gaps clear the bar, so three transfers stay banked.
+        assert [m.in_name for m in rec.follow_ups] == ["Small"]
+        assert "Small" in rec.reasoning
+
+    def test_follow_ups_spend_only_the_money_left(self) -> None:
+        """£1.0m in the bank buys either £6.0m player, not both."""
+        rec = _recommend(self.GAPS, self._pool(cost=60), free_transfers=2, bank=10)
+        assert rec.recommended is not None and rec.recommended.in_name == "Big"
+        assert rec.follow_ups == []
+
+    def test_follow_ups_keep_to_three_per_club(self) -> None:
+        pool = [p.model_copy(update={"team_id": 7}) for p in self._pool()]
+        scores = self.GAPS | {i: _score(i, 0.9, backers=17) for i in (11, 12)}
+        owned = [p.model_copy(update={"team_id": 7}) if p.player_id < 13 else p for p in _team()]
+        owned = [
+            p.model_copy(update={"team_id": p.player_id}) if p.player_id < 3 else p for p in owned
+        ]
+        rec = recommend_transfer(
+            owned=owned,
+            pool=pool,
+            scores={p.player_id: _score(p.player_id, 0.5, backers=9) for p in owned} | scores,
+            verdicts={},
+            pricing=_pricing(owned),
+            free_transfers=2,
+        )
+        assert rec.recommended is not None and rec.recommended.in_name == "Big"
+        assert rec.follow_ups == []
+
+    def test_every_unavailable_starter_is_fixed_before_other_gaps(self) -> None:
+        """Two holes, two transfers: the second goes to the forward, though his
+        only replacement is thinly backed, and not to the bigger template gap."""
+        rec = _recommend(
+            self.GAPS | {92: _score(92, 0.1, backers=2)},
+            [*self._pool(), _player(92, "Sub", Position.FWD, 50, team=92)],
+            free_transfers=2,
+            unavailable=(21, 31),
+        )
+        assert rec.verdict is Verdict.FORCED_MOVE
+        moves = [rec.recommended, *rec.follow_ups]
+        assert {m.out_name for m in moves if m} == {"P21", "P31"}
+
+    def test_a_benched_unavailable_player_is_not_forced_in_a_follow_up(self) -> None:
+        rec = _recommend(
+            self.GAPS | {92: _score(92, 0.9, backers=17)},
+            [*self._pool(), _player(92, "Keeper", Position.GK, 50, team=92)],
+            free_transfers=5,
+            unavailable=(2,),
+            starting={p.player_id for p in _team()} - {2, 15, 25, 33},
+        )
+        assert rec.follow_ups
+        assert not any(m.forced for m in rec.follow_ups)
+
+    def test_no_hit_is_offered_while_a_free_transfer_is_left(self) -> None:
+        spare = _recommend(self.GAPS, self._pool(), free_transfers=5, unavailable=(21,))
+        assert spare.verdict is Verdict.FORCED_MOVE
+        assert [m.in_name for m in spare.follow_ups] == ["Small"]
+        assert spare.hit_candidates == []
+        used_up = _recommend(self.GAPS, self._pool(), free_transfers=1, unavailable=(21,))
+        assert {m.in_name for m in used_up.hit_candidates} == {"Small"}
+
+    def test_the_plan_never_buys_back_a_player_it_sold(self) -> None:
+        """P12 -> Y is what is wanted, but only affordable after P21 is sold, so
+        P11 goes first. Buying P11 back would waste a third transfer."""
+        rec = _recommend(
+            {
+                **{i: _score(i, 0.3, backers=5) for i in (24, 25, 32, 33)},
+                11: _score(11, 0.4, backers=8),
+                12: _score(12, 0.0),
+                90: _score(90, 0.9, backers=17),
+                91: _score(91, 0.9, backers=17),
+            },
+            [
+                _player(90, "Y", Position.DEF, 60, team=90),
+                _player(91, "W", Position.MID, 50, team=91),
+                _player(11, "P11", Position.DEF, 60, team=11),
+            ],
+            free_transfers=3,
+            prices={11: 60, 12: 40, 21: 100, 22: 40, 23: 40, 24: 40, 25: 40},
+        )
+        moves = [m for m in [rec.recommended, *rec.follow_ups] if m]
+        assert moves[0].out_name == "P11"
+        assert not {m.in_name for m in moves} & {m.out_name for m in moves}
+
+    def test_a_roll_at_the_maximum_says_nothing_more_is_banked(self) -> None:
+        rec = _recommend({}, [_player(90, "Meh", Position.MID, 50, team=90)], free_transfers=5)
+        assert rec.verdict is Verdict.ROLL
+        assert "already hold the maximum" in rec.reasoning

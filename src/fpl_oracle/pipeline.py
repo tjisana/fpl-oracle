@@ -54,11 +54,13 @@ from pydantic import BaseModel, Field, ValidationError
 from fpl_oracle.consensus.captaincy import CaptaincyElection, elect, required_options
 from fpl_oracle.consensus.chips import ChipConsensus, summarize_chip_plans
 from fpl_oracle.consensus.scoring import PlayerScore, score_picks
+from fpl_oracle.consensus.template import apply_template, usable_teams
 from fpl_oracle.extract.run_extract import PickResolution, ResolvedExtraction
 from fpl_oracle.extract.schemas import Chip, Pick, PickAction, SquadContext
 from fpl_oracle.fpl import client as fpl_client
 from fpl_oracle.fpl.availability import Availability, AvailabilityVerdict, filter_squad_candidates
 from fpl_oracle.fpl.client import CACHE_DIR, LeagueStanding
+from fpl_oracle.fpl.creator_teams import CreatorTeam, fetch_creator_teams
 from fpl_oracle.fpl.entry import (
     EntryIdNotConfiguredError,
     OwnedPlayer,
@@ -118,6 +120,9 @@ ReportFn = Callable[..., str]
 # like an injected `player_db`/`registry` bypasses the real network loads
 # those parameters would otherwise trigger.
 MySquadFn = Callable[[PlayerDB], "tuple[MySquadSummary | None, str]"]
+
+# (creators, target gameweek) -> their real squads going into it.
+CreatorTeamsFn = Callable[[list[Creator], int | None], list[CreatorTeam]]
 
 DEFAULT_EXTRACTIONS_DIR = Path("data/extractions")
 DEFAULT_RUNS_DIR = Path("data/runs")
@@ -262,6 +267,13 @@ class RunRecord(BaseModel):
         ),
     )
     creator_weights: dict[str, float] = Field(description="weights actually used this run")
+    template_teams: list[CreatorTeam] = Field(
+        default_factory=list,
+        description=(
+            "creators' real squads counted in the template. Empty when too few could be "
+            "read, or in runs older than this field: the scores then rest on videos alone."
+        ),
+    )
     excluded_players: list[ExcludedPlayer]
     counts: RunCounts
     solver: SolverOutcome
@@ -533,12 +545,11 @@ def _list_extraction_files(directory: Path) -> list[Path]:
 class NoConsensusEvidenceError(RuntimeError):
     """Raised when a run would solve on zero creator picks.
 
-    The solver's objective is `price + band_score`. With no picks every
-    band_score is zero, so it degenerates to "spend £100m" and still
-    returns a perfectly legal, confident-looking 15 — with no captain,
-    because nobody voted for one. That output is indistinguishable from a
-    real recommendation to anyone reading squad.json, and it is pure
-    noise. Refusing is the only safe behaviour: an empty answer the user
+    With no picks the solver would still return a perfectly legal,
+    confident-looking 15: last week's creator squads, with nothing about
+    this week and no captain, because nobody voted for one. That output is
+    indistinguishable from a real recommendation to anyone reading
+    squad.json. Refusing is the only safe behaviour: an empty answer the user
     can see is worth far more than a fabricated one they can't detect.
 
     Reached when extraction produced nothing, when every stored extraction
@@ -821,7 +832,7 @@ def _pick_captain_vice(election: CaptaincyElection, squad: Squad) -> tuple[int |
 
     STARTERS FIRST. The solver's captaincy constraint puts election options
     into the 15, not the XI (`solver/squad.py`), so a candidate the
-    price-anchored objective decided to bench can still top this ranking —
+    template objective decided to bench can still top this ranking —
     and an armband on a benched player is simply thrown away. Candidates
     are therefore ranked within the starting XI first, and only fall back
     to the wider squad if the election put nobody in the XI at all (in
@@ -1059,6 +1070,7 @@ def run_pipeline(
     nuance_fn: NuanceFn | None = None,
     report_fn: ReportFn | None = None,
     my_squad_fn: MySquadFn | None = fetch_my_squad_summary,
+    creator_teams_fn: CreatorTeamsFn = fetch_creator_teams,
     gameweek: int | None = None,
     allow_no_evidence: bool = False,
 ) -> PipelineResult:
@@ -1141,7 +1153,7 @@ def run_pipeline(
             f"no usable creator picks for GW{gameweek}: {len(all_loaded)} extraction "
             f"file(s) parsed, {len(wrong_gameweek)} excluded as another gameweek's, "
             f"{picks_skipped} pick(s) dropped in name resolution. Refusing to solve — "
-            f"the result would be a price-anchored squad with no creator support behind it."
+            f"the result would be a squad with nothing from this week's videos behind it."
         )
     creator_weights = _creator_weights(creators)
 
@@ -1163,16 +1175,23 @@ def run_pipeline(
     ]
     availability_multipliers = {v.player_id: v.multiplier for v in availability.verdicts.values()}
 
-    scores = score_picks(picks_by_creator, creator_weights, players_by_id)
-    # The transfer recommender advises PERMANENT moves, so it is scored on
-    # the evidence minus free-hit drafts. Same scoreboard when nothing was
-    # excluded — a second score_picks call would only re-normalise the same
-    # votes to the same numbers.
-    transfer_scores = (
-        score_picks(transfer_picks_by_creator, creator_weights, players_by_id)
-        if free_hit_excluded
-        else scores
-    )
+    # Creators' real squads turn the video votes into the template the solver
+    # and the transfer advice rank by. Without them the videos stand alone.
+    try:
+        teams = usable_teams(creator_teams_fn(creators, gameweek))
+    except Exception as e:  # noqa: BLE001 - never cost the run its squad
+        logger.warning("pipeline: creator teams failed: %s", e)
+        teams = []
+    logger.info("pipeline: template uses %d creator teams", len(teams))
+
+    def scored(picks: dict[str, list[tuple[int, PickAction, int]]]) -> dict[int, PlayerScore]:
+        votes = score_picks(picks, creator_weights, players_by_id)
+        return apply_template(votes, set(picks), teams, players_by_id)
+
+    scores = scored(picks_by_creator)
+    # The transfer recommender advises PERMANENT moves, so it is scored on the
+    # evidence minus free-hit drafts. Same scoreboard when nothing was excluded.
+    transfer_scores = scored(transfer_picks_by_creator) if free_hit_excluded else scores
     election = elect(picks_by_creator, creator_weights, eligible_player_ids=set(players_by_id))
     required = required_options(election)
 
@@ -1259,6 +1278,7 @@ def run_pipeline(
             _extraction_input(path, raw, resolved) for path, raw, resolved in superseded
         ],
         creator_weights=weights_used,
+        template_teams=teams,
         excluded_players=excluded_players,
         counts=RunCounts(
             extractions_loaded=len(loaded),

@@ -18,15 +18,15 @@ implicitly claims it can price N x (-4), which nothing in this system
 can. Enumeration also carries the explanation for free: every move keeps
 the votes behind it.
 
-WHY MOVES ARE RANKED BY COEFFICIENT DELTA, NOT BAND-SCORE DELTA. Band
-scores are normalised WITHIN a (position, price) band, so they do not
-compare across bands: a £4.0m band-winner and a £12.0m band-winner both
-sit near 1.0 and their difference is noise. `solver.squad.coefficient` is
-the project's one sanctioned cross-band yardstick, so the ranking key is
-`coefficient(in) - coefficient(out)`.
+WHY MOVES ARE RANKED BY SQUAD VALUE. The aim is to close the gap to the
+creators' template one transfer at a time, biggest gap first. A move is worth
+what it adds to the whole squad (`solver.squad.squad_value`: best XI in full,
+bench at a tenth), so a template player who would start counts in full even
+when the player making way was on the bench. Price only decides what is
+affordable.
 
 WHAT THIS DELIBERATELY WILL NOT DO. It will not recommend taking a -4 on
-consensus strength. Band scores have no points unit, so any threshold
+consensus strength. Shares of creators have no points unit, so any threshold
 claiming "this gain is worth 4 points" would be a fabricated conversion
 wearing a constant's clothing. Hits are recommended ONLY when forced by
 facts — an unavailable player the squad cannot cover. Moves that would
@@ -43,29 +43,26 @@ from pydantic import BaseModel, Field
 from fpl_oracle.consensus.scoring import PlayerScore
 from fpl_oracle.fpl.availability import Availability, AvailabilityVerdict
 from fpl_oracle.fpl.players import Player, Position
-from fpl_oracle.fpl.selling import SquadPricing
-from fpl_oracle.solver.squad import BENCH_WEIGHT, coefficient
+from fpl_oracle.fpl.selling import DerivedPrice, SquadPricing
+from fpl_oracle.solver.squad import coefficient, squad_value
 
 MAX_PER_CLUB = 3
+MAX_FREE_TRANSFERS = 5
 
 # How many alternatives to keep per outgoing player before ranking, and
 # how many moves to show. Enumeration is cheap; the cap is about a report
 # a human will actually read.
 SHORTLIST_SIZE = 5
 
-# Minimum distinct creators backing an incoming player before a move can
-# be RECOMMENDED (as opposed to merely listed). Consensus here is sparse
-# — ~13 creators, ~20% of picks lost to name resolution — so a single
-# enthusiastic voice is noise, not a signal.
+# Minimum distinct creators owning or backing an incoming player before a move
+# can be RECOMMENDED (as opposed to merely listed). One or two enthusiastic
+# voices are noise, not a template.
 MIN_BACKERS_TO_RECOMMEND = 3
 
-# Coefficient-delta bar for spending a free transfer absent any negative
-# signal on the outgoing player. Half of one band width (CONSENSUS_WEIGHT
-# is 1.0). THIS NUMBER IS EMPIRICAL AND UNCALIBRATED — it encodes "clearly
-# better, not marginally" and nothing more principled than that. It is
-# stated here rather than buried so it can be tuned against logged
-# outcomes instead of argued about.
-MIN_DELTA_TO_RECOMMEND = 0.5
+# Squad value a move must add before it is worth a free transfer: about a tenth
+# of the creators, for a starter. The bar the GW1-17 backtest used; it was not
+# tuned, and each run records what it judged so that it can be.
+MIN_DELTA_TO_RECOMMEND = 0.1
 
 
 class Verdict(StrEnum):
@@ -90,11 +87,11 @@ class CandidateMove(BaseModel):
     in_name: str
     position: Position
 
-    delta: float = Field(description="coefficient(in) - coefficient(out); the ranking key")
+    delta: float = Field(description="squad value the move adds; the ranking key")
     price_delta_m: float
-    consensus_delta: float = Field(description="band_score(in) - band_score(out)")
+    consensus_delta: float = Field(description="template(in) - template(out)")
 
-    in_backers: int
+    in_backers: int = Field(description="creators owning or backing him (`supporters`)")
     in_detractors: int
     out_backers: int
     out_detractors: int
@@ -121,7 +118,7 @@ class CandidateMove(BaseModel):
 
 
 class DeltaDistribution(BaseModel):
-    """Summary of the coefficient deltas this run judged.
+    """Summary of the squad-value deltas this run judged.
 
     MIN_DELTA_TO_RECOMMEND is an uncalibrated guess (see its comment), and
     it can only stop being one if we record what the distribution actually
@@ -179,17 +176,20 @@ class TransferRecommendation(BaseModel):
     worth_considering: list[CandidateMove] = Field(
         default_factory=list,
         description=(
-            "moves with real backing that this system will NOT endorse, because "
-            "endorsing them would mean pricing a -4 in units it does not have"
+            "on a ROLL, moves with real backing that gain too little to spend the free transfer on"
         ),
     )
     hit_candidates: list[CandidateMove] = Field(
         default_factory=list,
         description=(
             "the strongest well-backed moves regardless of whether they clear the "
-            "free-transfer bar. Presented for a human who is willing to take a -4; the "
+            "free-transfer bar, once every free transfer is planned. Presented for a human who is willing to take a -4; the "
             "system states the evidence and explicitly does NOT claim the hit is worth it."
         ),
+    )
+    follow_ups: list[CandidateMove] = Field(
+        default_factory=list,
+        description="further moves for the remaining free transfers, each assuming those before it",
     )
     delta_distribution: DeltaDistribution | None = None
     reasoning: str
@@ -228,7 +228,7 @@ def build_moves(
     pricing: SquadPricing,
     starting_player_ids: set[int] | None = None,
 ) -> list[CandidateMove]:
-    """Every legal single transfer, ranked best-first by coefficient delta.
+    """Every legal single transfer, ranked best-first by the squad value added.
 
     Legality is three checks. Same position keeps the 2/5/5/3 quotas
     intact automatically and cannot break XI formation legality, so
@@ -243,10 +243,18 @@ def build_moves(
     counts = _club_counts(owned)
     moves: list[CandidateMove] = []
 
-    for out_player in owned:
-        out_avail, out_mult = _availability_of(out_player.player_id, verdicts)
+    def coef_of(player: Player) -> float:
+        _, multiplier = _availability_of(player.player_id, verdicts)
+        return coefficient(player, scores.get(player.player_id), multiplier)
+
+    pool_coefs = {p.player_id: coef_of(p) for p in pool}
+    squad = [(p.position, coef_of(p)) for p in owned]
+    value_now = squad_value(squad)
+
+    for index, out_player in enumerate(owned):
+        out_avail, _ = _availability_of(out_player.player_id, verdicts)
         out_score = scores.get(out_player.player_id)
-        out_coef = coefficient(out_player, out_score, out_mult)
+        others = squad[:index] + squad[index + 1 :]
         budget = pricing.budget_for(out_player.player_id)
 
         for in_player in pool:
@@ -257,7 +265,7 @@ def build_moves(
             if not _respects_club_limit(out_player, in_player, counts):
                 continue
 
-            in_avail, in_mult = _availability_of(in_player.player_id, verdicts)
+            in_avail, _ = _availability_of(in_player.player_id, verdicts)
             if in_avail is Availability.EXCLUDED:
                 continue
 
@@ -274,18 +282,8 @@ def build_moves(
                 continue
 
             in_score = scores.get(in_player.player_id)
-            in_coef = coefficient(in_player, in_score, in_mult)
-
-            # Weight the swap by where the outgoing player actually sits.
-            # Only 11 players score, so an improvement to a bench slot is
-            # worth a fraction of the same improvement to the XI — and
-            # without this an EXCLUDED bench player's crushed coefficient
-            # produces a huge delta for fixing something that costs
-            # nothing but autosub cover. Reuses the solver's own
-            # BENCH_WEIGHT rather than inventing a second bench theory.
-            out_starts = out_player.player_id in starting
-            weight = 1.0 if out_starts else BENCH_WEIGHT
-            delta = (in_coef - out_coef) * weight
+            in_coef = pool_coefs[in_player.player_id]
+            delta = squad_value([*others, (in_player.position, in_coef)]) - value_now
 
             notes: list[str] = []
             if affordability is Affordability.UNVERIFIED:
@@ -302,11 +300,11 @@ def build_moves(
                     position=out_player.position,
                     delta=delta,
                     price_delta_m=in_player.price_m - out_player.price_m,
-                    consensus_delta=(in_score.band_score if in_score else 0.0)
-                    - (out_score.band_score if out_score else 0.0),
-                    in_backers=in_score.backers if in_score else 0,
+                    consensus_delta=(in_score.template if in_score else 0.0)
+                    - (out_score.template if out_score else 0.0),
+                    in_backers=in_score.supporters if in_score else 0,
                     in_detractors=in_score.detractors if in_score else 0,
-                    out_backers=out_score.backers if out_score else 0,
+                    out_backers=out_score.supporters if out_score else 0,
                     out_detractors=out_score.detractors if out_score else 0,
                     affordability=affordability,
                     budget_m=None if budget is None else budget / 10,
@@ -320,8 +318,86 @@ def build_moves(
                 )
             )
 
-    moves.sort(key=lambda m: m.delta, reverse=True)
+    # Equal value (two bench-only swaps, say) falls to the better incoming player.
+    moves.sort(key=lambda m: (-m.delta, -pool_coefs[m.in_player_id], m.in_player_id))
     return moves
+
+
+def _is_worth_it(move: CandidateMove) -> bool:
+    return move.in_backers >= MIN_BACKERS_TO_RECOMMEND and move.delta >= MIN_DELTA_TO_RECOMMEND
+
+
+def _follow_ups(
+    first: CandidateMove,
+    extra_transfers: int,
+    *,
+    owned: list[Player],
+    pool: list[Player],
+    scores: dict[int, PlayerScore],
+    verdicts: dict[int, AvailabilityVerdict],
+    pricing: SquadPricing,
+    starting: set[int],
+) -> list[CandidateMove]:
+    """The next best moves for the other free transfers, each from the squad and
+    bank the previous one leaves. Another unavailable starter comes first, as in
+    the main decision. Stops at the first gap not worth closing, and never sells
+    a player it just bought or buys back one it just sold."""
+    by_id = {p.player_id: p for p in pool}
+    bought: set[int] = set()
+    sold: set[int] = set()
+    plan: list[CandidateMove] = []
+    move = first
+    for _ in range(extra_transfers):
+        budget = pricing.budget_for(move.out_player_id)
+        if budget is None:
+            break
+        incoming = by_id[move.in_player_id]
+        bought.add(incoming.player_id)
+        sold.add(move.out_player_id)
+        if move.out_player_id in starting:
+            starting = (starting - {move.out_player_id}) | {incoming.player_id}
+        owned = [p for p in owned if p.player_id != move.out_player_id] + [incoming]
+        cost = incoming.now_cost
+        paid = DerivedPrice(
+            player_id=incoming.player_id,
+            purchase_price=cost,
+            now_cost=cost,
+            selling_price=cost,
+            source="this plan",
+        )
+        pricing = pricing.model_copy(
+            update={
+                "prices": {**pricing.prices, incoming.player_id: paid},
+                "bank": budget - cost,
+            }
+        )
+        moves = [
+            m
+            for m in build_moves(
+                owned=owned,
+                pool=pool,
+                scores=scores,
+                verdicts=verdicts,
+                pricing=pricing,
+                starting_player_ids=starting,
+            )
+            if m.out_player_id not in bought and m.in_player_id not in sold
+        ]
+        following = next((m for m in moves if m.forced), None) or next(
+            (m for m in moves if _is_worth_it(m)), None
+        )
+        if following is None:
+            break
+        plan.append(following)
+        move = following
+    return plan
+
+
+def _then(follow_ups: list[CandidateMove]) -> str:
+    if not follow_ups:
+        return ""
+    swaps = ", then ".join(f"{m.out_name} -> {m.in_name}" for m in follow_ups)
+    return f" You have more free transfers: next {swaps}."
 
 
 def best_per_outgoing(moves: list[CandidateMove], limit: int) -> list[CandidateMove]:
@@ -353,7 +429,7 @@ def _hit_candidates(moves: list[CandidateMove], limit: int = SHORTLIST_SIZE) -> 
     their leagues, for whom passivity has its own cost. So: surface the
     evidence, rank it, and say plainly that the judgement is the owner's.
     What is NOT done here is inventing a threshold that claims the hit
-    pays for itself — band scores carry no points unit, and a number that
+    pays for itself — shares of creators carry no points unit, and a number that
     implied otherwise would be false precision.
     """
     backed = [m for m in moves if m.in_backers >= MIN_BACKERS_TO_RECOMMEND and m.delta > 0]
@@ -427,6 +503,23 @@ def recommend_transfer(
     # it is the one case where a move is compelled rather than judged.
     if forced:
         best_forced = forced[0]
+        follow_ups = _follow_ups(
+            best_forced,
+            free_transfers - 1,
+            owned=owned,
+            pool=pool,
+            scores=scores,
+            verdicts=verdicts,
+            pricing=pricing,
+            starting=starting,
+        )
+        # A further move only costs a hit once every free transfer is planned.
+        transfers_left = free_transfers > 1 + len(follow_ups)
+        plan = [best_forced, *follow_ups]
+        planned = {m.in_player_id for m in plan} | {m.out_player_id for m in plan}
+        other_moves = [
+            m for m in moves if not m.forced and not {m.in_player_id, m.out_player_id} & planned
+        ]
         return TransferRecommendation(
             verdict=Verdict.FORCED_MOVE,
             gameweek=gameweek,
@@ -434,13 +527,16 @@ def recommend_transfer(
             recommended=best_forced,
             shortlist=shortlist,
             forced_moves=forced[:SHORTLIST_SIZE],
-            hit_candidates=_hit_candidates([m for m in moves if not m.forced]),
+            follow_ups=follow_ups,
+            hit_candidates=[] if transfers_left else _hit_candidates(other_moves),
             delta_distribution=_distribution(moves, cleared=True),
             reasoning=(
                 f"{best_forced.out_name} is unavailable AND in your starting XI, so this is "
                 f"a move forced by facts "
                 f"rather than a judgement call on form. Best available replacement is "
-                f"{best_forced.in_name} ({best_forced.in_backers} creator backers)." + ft_note
+                f"{best_forced.in_name} (owned or backed by {best_forced.in_backers} creators)."
+                + _then(follow_ups)
+                + ft_note
             ),
             pricing_note=pricing.note,
             unavailable_owned=unavailable,
@@ -450,17 +546,23 @@ def recommend_transfer(
     if benched_unavailable:
         bench_note = (
             f" Note: {', '.join(benched_unavailable)} unavailable but BENCHED — that costs "
-            f"autosub cover, not points, so it does not force a transfer. Their swaps rank "
-            f"high only because unavailability crushes their coefficient; weigh that against "
-            f"upgrading a starter."
+            f"autosub cover, not points, so it does not force a transfer."
         )
 
-    best = moves[0]
-    out_is_disliked = best.out_detractors > 0 or best.out_availability is Availability.DOUBTFUL
-    well_backed = best.in_backers >= MIN_BACKERS_TO_RECOMMEND
-    clears_bar = best.delta >= MIN_DELTA_TO_RECOMMEND or out_is_disliked
+    well_backed = [m for m in moves if m.in_backers >= MIN_BACKERS_TO_RECOMMEND]
+    best = well_backed[0] if well_backed else moves[0]
 
-    if well_backed and clears_bar:
+    if _is_worth_it(best):
+        follow_ups = _follow_ups(
+            best,
+            free_transfers - 1,
+            owned=owned,
+            pool=pool,
+            scores=scores,
+            verdicts=verdicts,
+            pricing=pricing,
+            starting=starting,
+        )
         return TransferRecommendation(
             verdict=Verdict.USE_FREE_TRANSFER,
             gameweek=gameweek,
@@ -468,16 +570,19 @@ def recommend_transfer(
             recommended=best,
             shortlist=shortlist,
             forced_moves=[],
+            follow_ups=follow_ups,
             delta_distribution=_distribution(moves, cleared=True),
             reasoning=(
-                f"{best.in_name} is backed by {best.in_backers} creators and improves the "
-                f"squad's coefficient by {best.delta:+.2f} over {best.out_name}"
+                f"The biggest gap to the creators' template is {best.in_name}: "
+                f"{best.in_backers} creators own or back him, against {best.out_backers} for "
+                f"{best.out_name}"
                 + (
-                    f", who has {best.out_detractors} creator(s) actively against them"
+                    f", whom {best.out_detractors} creator(s) are selling or avoiding"
                     if best.out_detractors
                     else ""
                 )
                 + "."
+                + _then(follow_ups)
                 + bench_note
                 + ft_note
             ),
@@ -487,15 +592,14 @@ def recommend_transfer(
 
     # Nothing cleared the bar. That is a real answer, and rolling banks
     # the transfer — worth more than a marginal move made for its own sake.
-    considering = [m for m in moves[:SHORTLIST_SIZE] if m.in_backers >= MIN_BACKERS_TO_RECOMMEND]
+    considering = best_per_outgoing([m for m in well_backed if m.delta > 0], SHORTLIST_SIZE)
     why = (
-        f"best available move ({best.out_name} -> {best.in_name}) has only "
-        f"{best.in_backers} creator backer(s)"
+        f"no affordable player that {MIN_BACKERS_TO_RECOMMEND} or more creators own or back "
+        f"is missing from your squad"
         if not well_backed
         else (
             f"best available move ({best.out_name} -> {best.in_name}) gains only "
-            f"{best.delta:+.2f}, below the {MIN_DELTA_TO_RECOMMEND} bar, and nobody is "
-            f"arguing against {best.out_name}"
+            f"{best.delta:+.2f}, below the {MIN_DELTA_TO_RECOMMEND} bar"
         )
     )
     return TransferRecommendation(
@@ -506,11 +610,16 @@ def recommend_transfer(
         shortlist=shortlist,
         forced_moves=[],
         worth_considering=considering,
-        hit_candidates=_hit_candidates(moves),
         delta_distribution=_distribution(moves, cleared=False),
         reasoning=(
-            f"Roll the transfer: {why}. Banking it leaves "
-            f"{min(free_transfers + 1, 5)} for next gameweek." + bench_note + ft_note
+            f"Roll the transfer: {why}. "
+            + (
+                f"Banking it leaves {free_transfers + 1} for next gameweek."
+                if free_transfers < MAX_FREE_TRANSFERS
+                else f"You already hold the maximum of {MAX_FREE_TRANSFERS} for next gameweek."
+            )
+            + bench_note
+            + ft_note
         ),
         pricing_note=pricing.note,
         unavailable_owned=unavailable,

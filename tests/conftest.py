@@ -40,3 +40,12 @@ def _placeholder_api_keys(request: pytest.FixtureRequest, monkeypatch) -> None:
     # `.env` cannot re-add it): tests expect the single paid slot by default.
     monkeypatch.setenv("GEMINI_API_KEY_FREE", "")
     monkeypatch.delenv("FPL_GEMINI_FREE_ONLY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_creator_teams(request: pytest.FixtureRequest, monkeypatch) -> None:
+    """Runs read creators' real squads by default. Off the network, report the
+    season as not started, so there are none to fetch."""
+    if request.node.get_closest_marker("network"):
+        return
+    monkeypatch.setattr("fpl_oracle.fpl.creator_teams.get_current_gameweek", lambda: None)

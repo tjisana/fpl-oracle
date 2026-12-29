@@ -106,9 +106,10 @@ Transcripts mangle names: "Sacca"→Saka, "Hall and"→Haaland, "M'bappe",
 
 ## Consensus & solver design rules (post-review decisions)
 
-- PRICE BANDS: votes only compare within similar price brackets ("weight
-  classes"). A cheap enabler's 18 votes mean "best budget option", never
-  "better than Salah". Score within bands; the solver shops across bands.
+- TEMPLATE FIRST: solver and transfer advice rank by the share of creators on a
+  player (`consensus/template.py`): real squads averaged with this week's videos,
+  one equal vote each. Price is a budget limit, never part of the score; FPL form
+  only splits near-ties. Price bands (`band_score`) no longer choose players.
 - CAPTAINCY IS A SEPARATE ELECTION: `captain` picks aggregate in their own
   vote table, never blended into general scores (captaincy = ceiling, squad
   = floor). Solver constraint: squad must contain >=2 of the top consensus

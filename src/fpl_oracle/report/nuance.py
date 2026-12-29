@@ -225,11 +225,11 @@ def build_user_message(
             f"({player.position.value}, {team}, £{player.price_m}m, {role})"
         )
         if score is None:
-            lines.append("    (no creator votes — selected on price/structure alone)")
+            lines.append("    (no creator owns or backs him — fills a squad place)")
             continue
         lines.append(
             f"    votes: {score.backers} for, {score.detractors} against, "
-            f"band_score {score.band_score:.2f} in band {score.band}"
+            f"owned by {score.owners} creators, template share {score.template:.0%}"
         )
         ranked = sorted(score.votes, key=lambda v: -abs(v.value))[:MAX_SUPPORTING_VOTES]
         for vote in ranked:

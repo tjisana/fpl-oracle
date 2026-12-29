@@ -1,8 +1,7 @@
 """Wildcard gap: how far the owner's actual squad sits from the solver's
 best-15-from-£100m squad, on the transfer section's yardstick (starters
 count at 1.0, bench at BENCH_WEIGHT — see `solver.squad.coefficient`,
-which `solver/transfers.py` documents as the project's one sanctioned
-cross-band measure).
+the creators' template share).
 
 BOTH SIDES' STARTING XI ARE RE-OPTIMISED HERE (`best_xi`), never read off
 a stored "starting" flag. The solver's own `SquadPlayer.starting` is
@@ -87,7 +86,7 @@ class WildcardGap(BaseModel):
     changes_needed: int = Field(description="len(solver squad) - kept_count")
     unbacked_owned_ids: list[int] = Field(
         description=(
-            "owned players with no PlayerScore or zero backers this week, EXCLUDING "
+            "owned players no creator owns or backs this week, EXCLUDING "
             "players the availability filter has marked EXCLUDED — an injured player "
             "never earns a PlayerScore, and reporting them as 'no creator backing' "
             "would misrepresent a fact as an absence of consensus. Sorted."
@@ -200,7 +199,7 @@ def best_xi(
 
 def _has_no_backing(player_id: int, scores: dict[int, PlayerScore]) -> bool:
     score = scores.get(player_id)
-    return score is None or score.backers == 0
+    return score is None or score.supporters == 0
 
 
 def _is_excluded(player_id: int, verdicts: dict[int, AvailabilityVerdict]) -> bool:

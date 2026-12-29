@@ -1562,8 +1562,7 @@ class TestWildcardGapSection:
         assert pool[0].web_name in report
         assert pool[1].web_name in report
         assert "The solver would keep 1 of your 15" in report
-        assert "Owned players with no creator backing this week:" in report
-        assert "Price carries most of this yardstick" in report
+        assert "Players you own that no creator owns or backs:" in report
 
     def test_omits_best_transfer_sentence_when_transfers_equivalent_none(self) -> None:
         pool = _basic_pool()
@@ -1633,4 +1632,4 @@ class TestWildcardGapSection:
         gap = _wildcard_gap(unbacked_owned_ids=[])
         lines = gameweek_mod._render_wildcard_gap(_record(wildcard_gap=gap), _db(_basic_pool()))
         text = "\n".join(lines)
-        assert "Owned players with no creator backing this week: none." in text
+        assert "Players you own that no creator owns or backs: none." in text
