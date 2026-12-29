@@ -5,7 +5,7 @@
 
 /* ------------------------------------------------------------------
    fpl-oracle — the Pools Coupon world
-   Paper ground, black print ink, one spot colour for everything the
+   Black paper, pale print ink, one spot colour for everything the
    printer set, biro blue for everything the user marks, red only for
    the rubber stamp and for a player who cannot play.
    ------------------------------------------------------------------ */
@@ -14,17 +14,19 @@
 
 :root {
   /* materials */
-  --paper: #f4f1ea;
-  --paper-deep: #e9e4d8;      /* second neutral: column heads, bench band */
-  --ink: #161513;
-  --ink-soft: #55524b;        /* secondary text, tinted from ink, never grey */
+  --paper: #171614;
+  --paper-deep: #24221e;      /* second neutral: column heads, bench band */
+  --ink: #f0ece2;
+  --ink-soft: #b3ad9f;        /* secondary text, tinted from ink, never grey */
   --rule: color-mix(in oklab, var(--ink) 28%, var(--paper));
   --rule-strong: color-mix(in oklab, var(--ink) 55%, var(--paper));
-  --spot: #1f4fb4;            /* the coupon's single print colour */
-  --spot-deep: #173d8c;
+  --spot: #8fb0ff;            /* the coupon's single print colour, as text and lines */
+  --spot-deep: #b5caff;
+  --press: #1f4fb4;           /* the same colour laid down solid: strip, stub, selection */
+  --press-deep: #173d8c;
   --on-spot: #f4f1ea;
-  --biro: #2a5bd7;            /* what the user writes */
-  --stamp: #c8102e;           /* the date stamp; a player who cannot play */
+  --biro: #7da2ff;            /* what the user writes */
+  --stamp: #ff7b72;           /* the date stamp; a player who cannot play */
 
   /* type: one family, two widths */
   --font: "Archivo Variable", "Archivo", "Helvetica Neue", Arial, sans-serif;
@@ -57,7 +59,7 @@
   --card-foreground: var(--ink);
   --popover: var(--paper);
   --popover-foreground: var(--ink);
-  --primary: var(--spot);
+  --primary: var(--press);
   --primary-foreground: var(--on-spot);
   --secondary: var(--paper-deep);
   --secondary-foreground: var(--ink);
@@ -71,7 +73,7 @@
   --ring: var(--biro);
   --radius: 0rem;
 
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -83,6 +85,7 @@
   --color-rule-strong: var(--rule-strong);
   --color-spot: var(--spot);
   --color-spot-deep: var(--spot-deep);
+  --color-press: var(--press);
   --color-on-spot: var(--on-spot);
   --color-biro: var(--biro);
   --color-stamp: var(--stamp);
@@ -137,7 +140,7 @@
     font-size: var(--t-base);
   }
   ::selection {
-    background: var(--spot);
+    background: var(--press);
     color: var(--on-spot);
   }
   :focus-visible {
@@ -197,7 +200,7 @@
 /* ---------- header strip ---------- */
 
 .strip {
-  background: var(--spot);
+  background: var(--press);
   color: var(--on-spot);
 }
 .strip a { color: inherit; }
@@ -403,7 +406,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
-  background: var(--spot);
+  background: var(--press);
   color: var(--on-spot);
   font-variation-settings: "wdth" var(--wdth-print);
   font-size: var(--t-md);
@@ -414,7 +417,7 @@
   padding: var(--s-3) var(--s-6);
   transition: background-color 150ms ease-out;
 }
-.stub-action:hover { background: var(--spot-deep); }
+.stub-action:hover { background: var(--press-deep); }
 
 /* ---------- the printed pitch ---------- */
 

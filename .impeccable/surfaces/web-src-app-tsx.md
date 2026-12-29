@@ -28,6 +28,10 @@ rows ARE the table — decide in build, record in DESIGN.md).
 
 ## Direction contract
 
+Amended 2026-12-28: printed on black paper with pale ink, dark only, at the
+owner's request. `DESIGN.md` has the current colours; the light ones below and
+in `.impeccable/design.json` are history.
+
 THESIS: The squad is this week's pools coupon — numbered rows, boxes to
 mark, a stamped cut-off, a stub to hand in. It refuses the category's
 arrangement: a dark pitch of shirt icons over neon-accented stat cards.

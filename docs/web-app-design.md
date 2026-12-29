@@ -192,6 +192,9 @@ auto-apply/autopilot (FPL has no write API).
 
 ## Visual world (decided 2026-09-14)
 
+**Amended 2026-12-28:** the same coupon, printed on black paper with pale ink.
+The owner prefers dark apps. Colours are in `DESIGN.md`.
+
 Chosen through the Impeccable design flow: **The Pools Coupon** — the
 weekly British football pools coupon as the interface. Paper ground,
 black print ink, one spot colour (coupon blue) for everything the printer

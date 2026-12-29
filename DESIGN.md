@@ -1,18 +1,20 @@
 ---
 name: fpl-oracle
-description: A weekly FPL decision printed as a pools coupon — paper, print ink, one spot colour, biro for your marks.
+description: A weekly FPL decision printed as a pools coupon — black paper, pale ink, one spot colour, biro for your marks.
 colors:
-  paper: "#f4f1ea"
-  paper-deep: "#e9e4d8"
-  ink: "#161513"
-  ink-soft: "#55524b"
-  rule: "color-mix(in oklab, #161513 28%, #f4f1ea)"
-  rule-strong: "color-mix(in oklab, #161513 55%, #f4f1ea)"
-  spot: "#1f4fb4"
-  spot-deep: "#173d8c"
+  paper: "#171614"
+  paper-deep: "#24221e"
+  ink: "#f0ece2"
+  ink-soft: "#b3ad9f"
+  rule: "color-mix(in oklab, #f0ece2 28%, #171614)"
+  rule-strong: "color-mix(in oklab, #f0ece2 55%, #171614)"
+  spot: "#8fb0ff"
+  spot-deep: "#b5caff"
+  press: "#1f4fb4"
+  press-deep: "#173d8c"
   on-spot: "#f4f1ea"
-  biro: "#2a5bd7"
-  stamp: "#c8102e"
+  biro: "#7da2ff"
+  stamp: "#ff7b72"
 typography:
   display:
     fontFamily: "Archivo Variable, Archivo, Helvetica Neue, Arial, sans-serif"
@@ -78,13 +80,13 @@ spacing:
   s-12: "3rem"
 components:
   stub-action:
-    backgroundColor: "{colors.spot}"
+    backgroundColor: "{colors.press}"
     textColor: "{colors.on-spot}"
     typography: "{typography.tab}"
     rounded: "{rounded.none}"
     padding: "0.75rem 1.5rem"
   stub-action-hover:
-    backgroundColor: "{colors.spot-deep}"
+    backgroundColor: "{colors.press-deep}"
     textColor: "{colors.on-spot}"
   textbtn:
     backgroundColor: "transparent"
@@ -110,7 +112,7 @@ components:
     rounded: "{rounded.none}"
     size: "1.75rem"
   box-hover:
-    backgroundColor: "color-mix(in oklab, #2a5bd7 8%, #f4f1ea)"
+    backgroundColor: "color-mix(in oklab, #7da2ff 8%, #171614)"
   stamp:
     backgroundColor: "transparent"
     textColor: "{colors.stamp}"
@@ -120,7 +122,7 @@ components:
   stamp-on-spot:
     textColor: "{colors.on-spot}"
   strip:
-    backgroundColor: "{colors.spot}"
+    backgroundColor: "{colors.press}"
     textColor: "{colors.on-spot}"
     rounded: "{rounded.none}"
     padding: "0.75rem 1rem"
@@ -137,7 +139,7 @@ components:
     rounded: "{rounded.none}"
     padding: "0.5rem 0.5rem"
   coupon-row-hover:
-    backgroundColor: "color-mix(in oklab, #1f4fb4 6%, #f4f1ea)"
+    backgroundColor: "color-mix(in oklab, #8fb0ff 6%, #171614)"
   bench-band:
     backgroundColor: "{colors.paper-deep}"
     textColor: "{colors.ink}"
@@ -169,8 +171,8 @@ components:
 
 **Creative North Star: "The Pools Coupon"**
 
-The site is this week's football pools coupon: a sheet of warm paper, set in
-black print ink, ruled with hairlines, numbered down the left, with boxes you
+The site is this week's football pools coupon: a sheet of warm black paper, set in
+pale print ink, ruled with hairlines, numbered down the left, with boxes you
 mark in biro and a stub you hand in. One spot colour — coupon blue — is what
 the printer had on the press that week, so it appears on the header strip, the
 stub button, the open tab, the filled tally cells and the pitch drawing, and
@@ -187,13 +189,14 @@ a printed head with its moment pinned underneath it ("As of run 12 Sept 04:11
 UTC").
 
 The world is deliberately the opposite of the category. FPL tools are dark
-pitches of shirt badges over neon stat cards; this is a paper document that
+pitches of shirt badges over neon stat cards; this is a printed document that
 tells you what to do, shows you what it read, and admits what it does not
 know. Nothing on the page is predicted; every number is a thing that was true
 at a stated time.
 
 **Key Characteristics:**
-- Warm paper ground, black print ink, no dark mode.
+- Warm black paper ground, pale print ink. Dark only (the owner's choice,
+  2026-12-28); there is no light mode and no switch.
 - One spot colour, used structurally, never decoratively.
 - Biro blue for everything the user marks; red for the stamp only.
 - One variable type family, printed condensed (78% width) or set at text
@@ -209,10 +212,11 @@ A printed palette: one paper, one ink, one press colour, one pen, one stamp.
 - **Coupon Blue** (`spot`): the single colour the coupon was printed in. It
   carries the header strip, the open tab's underline and label, the "Hand in
   at FPL" stub, text buttons and links, filled tally cells, the pitch line
-  drawing, and the text selection highlight. Its darker sibling **Press Blue**
-  (`spot-deep`) exists only as the hover/pressed state of those spot surfaces.
-  **Paper on Spot** (`on-spot`) is the only text colour permitted on a spot
-  ground.
+  drawing, and the text selection highlight. On black
+  paper it needs two strengths: `spot` is the pale one, for text, lines and
+  tally cells; **Press Blue** (`press`) is the solid one, for the strip, the
+  stub and the selection. `spot-deep` and `press-deep` are their hover states.
+  **Paper on Spot** (`on-spot`) is the only text colour permitted on `press`.
 
 ### Secondary
 - **Biro Blue** (`biro`): what *you* wrote, never what the printer set. It is
@@ -229,7 +233,7 @@ A printed palette: one paper, one ink, one press colour, one pen, one stamp.
 ### Neutral
 - **Coupon Paper** (`paper`): the page ground and the ground of every row,
   box and panel. There is no white anywhere.
-- **Second Stock** (`paper-deep`): the darker band of the same stock. Column
+- **Second Stock** (`paper-deep`): the lighter band of the same stock. Column
   heads, the "Bench, in order" band, and any zone that is structurally a head
   rather than content.
 - **Print Ink** (`ink`): all primary text, the coupon box border, the tally
@@ -530,4 +534,5 @@ with a 1px underline at 0.18em offset, and numerals are tabular globally.
 - **Don't** animate anything but the biro X. No page transitions, no fades on
   mount, no skeleton shimmer, no number count-ups; state changes are 150ms
   ease-out on colour only.
-- **Don't** add a dark mode. The world is a sheet of paper.
+- **Don't** add a light mode or a theme switch. The world is one sheet of
+  black paper.
