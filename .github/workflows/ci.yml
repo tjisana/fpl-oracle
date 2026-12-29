@@ -49,3 +49,59 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+
+  # Puts the engine live on AWS: both hourly jobs run the image tagged `live`
+  # and pull it afresh each hour. Setup and limits: infra/README.md.
+  deploy-engine:
+    needs: [checks, web]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && vars.DEPLOY_ENGINE == 'true'
+    # Same CPU type as the Fargate jobs, so nothing is emulated.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IMAGE: fpl-oracle:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build --provenance=false -t "$IMAGE" .
+
+      # A broken image would stop both jobs, so prove they load first.
+      - name: Check that both jobs start
+        run: >-
+          docker run --rm --entrypoint python "$IMAGE"
+          -c "import fpl_oracle.cloud_picks, fpl_oracle.ingest.cloud_tick"
+
+      - name: Sign in to AWS
+        # Pinned to a commit because it handles credentials (v6.3.3).
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - name: Put it live
+        shell: bash # adds pipefail, so a failed command in a pipe fails the job
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag "$IMAGE" "$registry/fpl-oracle:$GITHUB_SHA"
+          docker push "$registry/fpl-oracle:$GITHUB_SHA"
+
+          # Runs can finish out of order: never replace newer code with older.
+          # Checked last, and with no concurrency group, because a group can
+          # cancel the newest run while it waits.
+          newest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$newest" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on to $newest, whose own run deploys it"
+            exit 0
+          fi
+          docker tag "$IMAGE" "$registry/fpl-oracle:live"
+          docker push "$registry/fpl-oracle:live"
+          echo "::notice::Engine $GITHUB_SHA is live from the next hourly run"

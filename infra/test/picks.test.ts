@@ -168,3 +168,9 @@ test.each([
   new PicksStack(app, 'Test', { ...PROPS, [prop]: '' });
   expect(() => app.synth()).toThrow(message);
 });
+
+test('runs the image GitHub Actions puts live', () => {
+  const [task] = Object.values(synth().findResources('AWS::ECS::TaskDefinition'));
+  const image = JSON.stringify(task.Properties.ContainerDefinitions[0].Image);
+  expect(image).toContain('/fpl-oracle:live"');
+});

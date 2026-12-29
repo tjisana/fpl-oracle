@@ -475,8 +475,11 @@ histories stay on record. 14 active creators from GW5.
       an extra channel is read; on a creator's main channel it is still skipped.
       Only discovery and extraction use extra channels, not `warm_cache`,
       `run_ingest` or the season-review harvest.
-- [ ] Deploy `FplOracleAutopilot` and the picks stack (template first included): the cloud jobs run the
-      old code until then. Needs the owner's AWS sign-in, before 1 Jan 18:30 UTC.
+- [x] Engine code deploys itself after each merge (`deploy-engine` in `ci.yml`,
+      `FplOracleDeploy` stack; owner's choice 2026-12-29).
+- [ ] One-time setup of that on the owner's laptop (`infra/README.md`, "Putting
+      new engine code live"). Until then the cloud jobs run the old code. Before
+      1 Jan 18:30 UTC.
 
 ## Half-season review (GW1-17, 2026-12-29)
 

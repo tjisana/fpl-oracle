@@ -84,8 +84,10 @@ Three tiers (set by the owner 2026-09-12, cost-tuned 2026-09-14):
 When the Opus review comes back clean (or its findings are fixed and
 re-reviewed) AND the fast test suite, ruff, and ty all pass, commit and
 **push immediately** — no confirmation needed. Pushing is part of "done".
-Anything outward-facing beyond a push (opening a PR, deploying to AWS,
-deleting cloud resources) still gets confirmed first.
+A push to main also deploys: the site through Vercel and, once CI passes, the
+engine image to AWS (owner's choice 2026-12-29, no approval per deploy).
+Anything else outward-facing (opening a PR, `cdk deploy`, deleting cloud
+resources) still gets confirmed first.
 
 ### Clarification loop (implementer ↔ main session)
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib/core';
+import { DeployStack } from '../lib/deploy-stack';
 import { FplOracleStack } from '../lib/fpl-oracle-stack';
 import { AutopilotStack } from '../lib/autopilot-stack';
 import { CloudSessionStack } from '../lib/cloud-session-stack';
@@ -46,4 +47,10 @@ new WebReadStack(app, 'FplOracleWebRead', {
   dataBucketName: process.env.FPL_ORACLE_DATA_BUCKET,
   vercelTeam: process.env.FPL_ORACLE_VERCEL_TEAM,
   vercelProject: process.env.FPL_ORACLE_VERCEL_PROJECT,
+});
+
+// Sixth stack, same app: lets GitHub Actions put a new engine image live.
+// Deploy it, and push the first image, before the two job stacks that run it.
+new DeployStack(app, 'FplOracleDeploy', {
+  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
 });

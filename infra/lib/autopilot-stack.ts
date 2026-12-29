@@ -1,9 +1,8 @@
-import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib/core';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import * as ecr_assets from 'aws-cdk-lib/aws-ecr-assets';
+import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
@@ -14,6 +13,7 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
+import { IMAGE_REPOSITORY_NAME, LIVE_TAG } from './deploy-stack';
 
 /**
  * fpl-oracle cloud autopilot: one `autopilot tick --no-captions` per hour in
@@ -59,15 +59,12 @@ export interface AutopilotStackProps extends cdk.StackProps {
    * if it is missing. The subscription must be confirmed from the inbox link.
    */
   readonly alertEmail?: string;
-  /** Directory used as the docker build context (the repo root). */
-  readonly repoRoot?: string;
 }
 
 export class AutopilotStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: AutopilotStackProps = {}) {
     super(scope, id, props);
 
-    const repoRoot = props.repoRoot ?? path.join(__dirname, '..', '..');
     // Error annotations fail synth/deploy of THIS stack only; the FplOracle
     // stack still synthesizes without these variables.
     if (!props.dataBucketName) {
@@ -146,9 +143,11 @@ export class AutopilotStack extends cdk.Stack {
     );
 
     taskDefinition.addContainer('autopilot', {
-      image: ecs.ContainerImage.fromAsset(repoRoot, {
-        platform: ecr_assets.Platform.LINUX_ARM64,
-      }),
+      // Pushed by GitHub Actions (see deploy-stack.ts); pulled afresh for every task.
+      image: ecs.ContainerImage.fromEcrRepository(
+        ecr.Repository.fromRepositoryName(this, 'Images', IMAGE_REPOSITORY_NAME),
+        LIVE_TAG,
+      ),
       // Entrypoint (python -m fpl_oracle.ingest.cloud_tick) comes from the image.
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'autopilot', logGroup }),
       environment: {

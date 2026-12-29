@@ -1,9 +1,8 @@
-import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib/core';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import * as ecr_assets from 'aws-cdk-lib/aws-ecr-assets';
+import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
@@ -15,6 +14,7 @@ import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
 import { FARGATE_UNSUPPORTED_AZS, YOUTUBE_SECRET_NAME } from './autopilot-stack';
+import { IMAGE_REPOSITORY_NAME, LIVE_TAG } from './deploy-stack';
 
 /**
  * The PAID cloud job: `python -m fpl_oracle.cloud_picks`, hourly on Fargate.
@@ -40,8 +40,6 @@ export interface PicksStackProps extends cdk.StackProps {
   readonly alertEmail?: string;
   /** The owner's FPL entry id: without it the report has no transfer advice. */
   readonly entryId?: string;
-  /** Directory used as the docker build context (the repo root). */
-  readonly repoRoot?: string;
 }
 
 export class PicksStack extends cdk.Stack {
@@ -58,7 +56,6 @@ export class PicksStack extends cdk.Stack {
     }
     if (!dataBucketName || !alertEmail || !entryId) return;
 
-    const repoRoot = props.repoRoot ?? path.join(__dirname, '..', '..');
     const bucket = s3.Bucket.fromBucketName(this, 'DataBucket', dataBucketName);
     const vpc = ec2.Vpc.fromLookup(this, 'DefaultVpc', { isDefault: true });
 
@@ -115,7 +112,11 @@ export class PicksStack extends cdk.Stack {
     );
 
     taskDefinition.addContainer('picks', {
-      image: ecs.ContainerImage.fromAsset(repoRoot, { platform: ecr_assets.Platform.LINUX_ARM64 }),
+      // Pushed by GitHub Actions (see deploy-stack.ts); pulled afresh for every task.
+      image: ecs.ContainerImage.fromEcrRepository(
+        ecr.Repository.fromRepositoryName(this, 'Images', IMAGE_REPOSITORY_NAME),
+        LIVE_TAG,
+      ),
       // The image's default entrypoint is the free autopilot tick.
       entryPoint: ['python', '-m', 'fpl_oracle.cloud_picks'],
       logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'picks', logGroup }),

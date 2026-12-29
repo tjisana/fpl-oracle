@@ -296,3 +296,9 @@ test('a missing data bucket name is a synth error on this stack', () => {
   });
   expect(() => app.synth()).toThrow(/FPL_ORACLE_DATA_BUCKET/);
 });
+
+test('runs the image GitHub Actions puts live', () => {
+  const [task] = Object.values(synth().findResources('AWS::ECS::TaskDefinition'));
+  const image = JSON.stringify(task.Properties.ContainerDefinitions[0].Image);
+  expect(image).toContain('/fpl-oracle:live"');
+});

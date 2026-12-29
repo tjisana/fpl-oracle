@@ -7,8 +7,46 @@ and the day-to-day commands are documented in `../docs/daily-jobs.md`
 ```sh
 npm test          # stack assertions
 npx cdk diff FplOracle     # preview
-npx cdk deploy FplOracle   # apply (five stacks now: always name one)
+npx cdk deploy FplOracle   # apply (six stacks now: always name one)
 ```
+
+## Putting new engine code live (`FplOracleDeploy`)
+
+Automatic. After every merge to main that passes CI, the `deploy-engine` job in
+`.github/workflows/ci.yml` builds the image, checks that both jobs load, and
+pushes it to the ECR repository `fpl-oracle` as `live`. The autopilot and picks
+jobs pull that tag afresh for every task, so the next hourly run uses it. Nobody
+runs `cdk deploy` for a code change. A failed deploy leaves the old image live.
+To undo a change, revert it on main.
+
+`FplOracleDeploy` holds that repository and the role GitHub uses. No key is
+stored: AWS trusts only this repo's main branch, for an hour at a time. The role
+can only read and push images there. It cannot change stacks, secrets, schedules
+or data, so **a change under `infra/` still needs `cdk deploy` with the owner's
+sign-in**. Anyone who can push to main can still run code inside the two jobs,
+with those jobs' keys.
+
+One-time setup, in this order (the jobs cannot start without a `live` image, so
+they are switched over last). Start on an up-to-date main with `aws login` done:
+
+```sh
+npm ci
+npx cdk deploy FplOracleDeploy     # prints DeployRoleArn
+gh secret set AWS_DEPLOY_ROLE_ARN --body <DeployRoleArn>
+gh variable set DEPLOY_ENGINE --body true
+gh run rerun <id of the ci run for main's newest commit>   # then wait for deploy-engine
+```
+
+If `deploy-engine` still shows as skipped after the re-run, push any commit to main.
+
+Confirm with `aws ecr describe-images --repository-name fpl-oracle` that `live`
+exists. Then deploy `FplOracleAutopilot` and `FplOraclePicks` once, as below but
+without `--parameters`, so both keep their schedules. In `cdk diff`, expect the
+image, the permission to pull it, and any earlier undeployed change. Stop if a
+secret or schedule would change. Last, run one task of each and read its log.
+
+If AWS says the GitHub OIDC provider already exists, stop: an account can hold
+only one, so it must be imported rather than created.
 
 ## Autopilot stack (`FplOracleAutopilot`)
 
@@ -22,8 +60,8 @@ synthesizes.
 
 What it creates:
 
-- An ECS Fargate task (ARM64, 0.5 vCPU / 1 GB) built from the repo-root
-  `Dockerfile` (the image is pushed to the CDK bootstrap ECR repo on deploy),
+- An ECS Fargate task (ARM64, 0.5 vCPU / 1 GB) running the
+  `live` image (see above),
   in the default VPC's public subnets with a public IP and no NAT gateway.
 - An EventBridge rule `rate(1 hour)` that starts one task per hour, created
   DISABLED. The job itself decides whether a tick is due and exits 0 when the
@@ -64,7 +102,7 @@ set (`cdk deploy` reuses previous parameter values by default, so omitting the
 parameter does not disable a running autopilot):
 
 ```sh
-# first deploy only: `cdk bootstrap` (ECR repo for the image) if not done yet
+# first deploy only: `cdk bootstrap` if not done yet, and a `live` image (above)
 FPL_ORACLE_DATA_BUCKET=<bucket name> FPL_ORACLE_ALERT_EMAIL=you@example.com \
   npx cdk deploy FplOracleAutopilot
 # ...replace both placeholder secrets, then enable the hourly schedule:
