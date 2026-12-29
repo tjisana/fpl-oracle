@@ -95,6 +95,7 @@ from fpl_oracle.roster.models import (
     ClaimedFinish,
     Creator,
     CreatorStatus,
+    ExtraSource,
     PastFinish,
     Tier,
     Verification,
@@ -789,6 +790,14 @@ REGISTRY: list[Creator] = [
         past_finishes=_API_HISTORY["big-man-bakar"],
         weight=weight_for(Verification.API, past_finishes=_API_HISTORY["big-man-bakar"]),
         title_filter="Bakar",
+        extra_sources=[
+            # Their weekly "FPL GWn Q&A with BigManBakar" stream.
+            ExtraSource(
+                channel_id="UCyvZOKlvcgWIMD7n40zOzVw",
+                channel_title="RotoWire Soccer",
+                title_filter="Bakar",
+            )
+        ],
         notes=_FFH_SHARED_NOTE
         + " Self-reports 'former FPL world #4' across socials — an extraordinary claim with "
         "no independent verification found; not scored on it (tier 2 default applies anyway). "

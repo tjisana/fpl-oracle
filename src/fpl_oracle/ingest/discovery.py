@@ -20,7 +20,12 @@ from pydantic import BaseModel, Field
 
 from fpl_oracle.ingest.classify import Classifier, RegexClassifier, is_skipped_kind
 from fpl_oracle.ingest.ledger import GameweekDeadline, Ledger, LedgerRow, assign_gameweek
-from fpl_oracle.ingest.run_ingest import MIN_DURATION_S, eligible_creators, videos_for_creator
+from fpl_oracle.ingest.run_ingest import (
+    MIN_DURATION_S,
+    eligible_creators,
+    videos_for_creator,
+    videos_from_source,
+)
 from fpl_oracle.ingest.youtube_client import (
     VideoInfo,
     YouTubeApiError,
@@ -81,30 +86,40 @@ def discover(
     classifier = classifier or RegexClassifier()
     result = DiscoveryResult()
     roster = list(registry)
-    listings: dict[str, list[VideoInfo] | None] = {}
+    listings: dict[str, list[VideoInfo]] = {}
+
+    def listing(channel_id: str) -> list[VideoInfo]:
+        """One request per channel per scan; a failed channel lists nothing."""
+        if channel_id not in listings:
+            try:
+                listings[channel_id] = client.recent_uploads(channel_id)
+                result.channels_scanned += 1
+            except (YouTubeApiError, httpx.HTTPError) as e:
+                listings[channel_id] = []
+                result.channels_failed += 1
+                result.errors.append(f"{channel_id}: {type(e).__name__}: {e}")
+                logger.warning("autopilot: listing %s failed: %s", channel_id, e)
+        return listings[channel_id]
 
     for creator in eligible_creators(roster):
         assert creator.channel_id is not None
-        if creator.channel_id not in listings:
-            try:
-                listings[creator.channel_id] = client.recent_uploads(creator.channel_id)
-                result.channels_scanned += 1
-            except (YouTubeApiError, httpx.HTTPError) as e:
-                listings[creator.channel_id] = None
-                result.channels_failed += 1
-                result.errors.append(f"{creator.channel_id}: {type(e).__name__}: {e}")
-                logger.warning("autopilot: listing %s failed: %s", creator.channel_id, e)
-        videos = listings[creator.channel_id]
-        if videos is None:
-            continue
         co_creators = [
             c
             for c in roster
             if c.channel_id == creator.channel_id and c.creator_id != creator.creator_id
         ]
+        extra = [
+            v
+            for source in creator.extra_sources
+            for v in videos_from_source(source, listing(source.channel_id))
+        ]
+        extra_ids = {v.video_id for v in extra}
         attributed = [
             v
-            for v in videos_for_creator(creator, co_creators, videos)
+            for v in [
+                *videos_for_creator(creator, co_creators, listing(creator.channel_id)),
+                *extra,
+            ]
             if v.video_id not in ledger.rows or _needs_duration(ledger.rows[v.video_id])
         ]
         if not attributed:
@@ -122,7 +137,13 @@ def discover(
                 _refresh_duration(existing, duration)
                 continue
             ledger.rows[video.video_id] = _new_row(
-                video, creator, duration, deadlines, now, classifier
+                video,
+                creator,
+                duration,
+                deadlines,
+                now,
+                classifier,
+                from_extra_source=video.video_id in extra_ids,
             )
             result.new_videos += 1
     return result
@@ -139,8 +160,13 @@ def _new_row(
     deadlines: Sequence[GameweekDeadline],
     now: datetime,
     classifier: Classifier,
+    *,
+    from_extra_source: bool = False,
 ) -> LedgerRow:
     kind = classifier.classify(video.title)
+    if from_extra_source and kind == "live":
+        # Listed on purpose, and a Q&A stream is what the creator does there.
+        kind = "plan"
     status = "new"
     error: str | None = None
     if duration is not None and duration < MIN_DURATION_S:

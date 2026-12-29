@@ -25,7 +25,7 @@ from fpl_oracle.fpl import client as fpl_client_module
 from fpl_oracle.fpl.players import MatchStatus, PlayerDB
 from fpl_oracle.ingest.transcripts import Transcript, TranscriptSegment
 from fpl_oracle.ingest.youtube_client import VideoInfo
-from fpl_oracle.roster.models import Creator, Tier
+from fpl_oracle.roster.models import Creator, ExtraSource, Tier
 from tests.test_players import _bootstrap_payload
 
 
@@ -966,3 +966,52 @@ class _FakeGate:
 
     def failed(self, video_id: str, error: Exception) -> None:
         self.failures.append(video_id)
+
+
+class TestExtraSources:
+    MAIN, EXTRA = "UC_MAIN", "UC_X"
+
+    def _creator(self) -> Creator:
+        return Creator(
+            creator_id="guest",
+            name="Guest",
+            youtube_hint="Guest",
+            tier=Tier.CORE,
+            channel_id=self.MAIN,
+            title_filter="Guest",
+            extra_sources=[
+                ExtraSource(channel_id=self.EXTRA, channel_title="X", title_filter="guest")
+            ],
+        )
+
+    def _pick(self, monkeypatch: pytest.MonkeyPatch, *, extra_fails: bool = False) -> list[str]:
+        listings = {
+            self.MAIN: [
+                _video_info("reveal", "Guest's GW2 Team Reveal", published_at=_at(10)),
+            ],
+            self.EXTRA: [
+                _video_info("qa", "Live FPL GW2 Q&A with BigGuest", published_at=_at(12)),
+                _video_info("bets", "GW2 Best Bets", published_at=_at(13)),
+            ],
+        }
+
+        def fake_list(channel_id: str, max_results: int, force_refresh: bool) -> list[VideoInfo]:
+            if extra_fails and channel_id == self.EXTRA:
+                raise httpx.ConnectError("offline")
+            return listings[channel_id]
+
+        monkeypatch.setattr(run_extract, "list_recent_videos", fake_list)
+        monkeypatch.setattr(run_extract, "get_video_durations", lambda ids: dict.fromkeys(ids, 900))
+        creator = self._creator()
+        found = run_extract.pick_gameweek_video(creator, [creator], 2, None)
+        return [v.video_id for v in found]
+
+    def test_own_team_video_comes_before_a_newer_extra_one(self, monkeypatch) -> None:
+        assert self._pick(monkeypatch) == ["reveal", "qa"]
+
+    def test_extra_channel_failing_keeps_the_main_one(self, monkeypatch) -> None:
+        assert self._pick(monkeypatch, extra_fails=True) == ["reveal"]
+
+
+def _at(day: int) -> datetime:
+    return datetime(2026, 8, day, tzinfo=UTC)

@@ -27,7 +27,7 @@ from fpl_oracle.ingest.cadence import is_due, latest_daily_anchor, next_gameweek
 from fpl_oracle.ingest.classify import RegexClassifier, VideoKind, priority_multiplier
 from fpl_oracle.ingest.discovery import SHORT_MARK, discover
 from fpl_oracle.ingest.youtube_client import VideoInfo, YouTubeApiError
-from fpl_oracle.roster.models import Creator, Tier
+from fpl_oracle.roster.models import Creator, ExtraSource, Tier
 
 # GW12 deadline: Sat 28 Nov 2026 17:30 UTC (09:30 Pacific). GW11 a week earlier.
 D = datetime(2026, 11, 28, 17, 30, tzinfo=UTC)
@@ -517,6 +517,61 @@ class TestDiscovery:
         assert a1.creator_id == "alice"
         assert a1.duration_s == 1200
         assert a1.first_seen_at == D - hrs(20)
+
+    def test_extra_source_adds_only_the_creators_videos_and_reads_their_live_shows(self) -> None:
+        guest = creator("guest", "UC_MAIN", title_filter="Guest").model_copy(
+            update={
+                "extra_sources": [
+                    ExtraSource(channel_id="UC_X", channel_title="X", title_filter="guest")
+                ]
+            }
+        )
+        client = FakeUploads(
+            {
+                "UC_MAIN": [
+                    vid("m1", "UC_MAIN", "Guest GW12 Team Reveal"),
+                    vid("m2", "UC_MAIN", "Live GW12 Q&A with Guest"),
+                ],
+                "UC_X": [
+                    vid("x1", "UC_X", "Live FPL GW12 Q&A with BigGuest"),
+                    vid("x2", "UC_X", "GW12 Best Bets"),
+                ],
+            },
+            {"m1": 900, "m2": 900, "x1": 0},
+        )
+        ledger = L.Ledger()
+        discover(ledger, (guest,), client, DEADLINES, D - hrs(20))
+        assert set(ledger.rows) == {"m1", "m2", "x1"}
+        # A live show on the main channel is still not harvested.
+        assert (ledger.rows["m2"].kind, ledger.rows["m2"].status) == ("live", "skipped")
+        # Announced but not aired yet: no length, so it waits.
+        assert (ledger.rows["x1"].kind, ledger.rows["x1"].status) == ("plan", "skipped")
+
+        client.duration_map["x1"] = 3600
+        discover(ledger, (guest,), client, DEADLINES, D - hrs(10))
+        assert ledger.rows["x1"].status == "new"
+
+    @pytest.mark.parametrize(("down", "kept"), [("UC_MAIN", "x1"), ("UC_X", "m1")])
+    def test_one_channel_failing_keeps_the_other(self, down: str, kept: str) -> None:
+        guest = creator("guest", "UC_MAIN").model_copy(
+            update={
+                "extra_sources": [
+                    ExtraSource(channel_id="UC_X", channel_title="X", title_filter="Guest")
+                ]
+            }
+        )
+        client = FakeUploads(
+            {
+                "UC_MAIN": [vid("m1", "UC_MAIN", "GW12 Team Reveal")],
+                "UC_X": [vid("x1", "UC_X", "GW12 with Guest")],
+            },
+            {"m1": 900, "x1": 900},
+            failing={down},
+        )
+        ledger = L.Ledger()
+        res = discover(ledger, (guest,), client, DEADLINES, D)
+        assert set(ledger.rows) == {kept}
+        assert res.channels_failed == 1
 
     def test_shorts_are_skipped(self) -> None:
         client = FakeUploads({"UC_A": [vid("s1", "UC_A", "GW12 Team Selection")]}, {"s1": 59})

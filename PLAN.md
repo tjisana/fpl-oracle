@@ -469,5 +469,33 @@ histories stay on record. 14 active creators from GW5.
       retried. FPL Dylan's GW18 transfer tips video had been stored as 556 words
       for 30 minutes. That stored copy was not re-read: his later team selection
       video, read in full, is the one that counts.
+- [x] A creator can have extra channels (`Creator.extra_sources`), filtered by
+      title. Big Man Bakar's weekly Q&A on RotoWire Soccer is the first: it ran
+      every gameweek from GW7 at the latest and was never read. A live show on
+      an extra channel is read; on a creator's main channel it is still skipped.
+      Only discovery and extraction use extra channels, not `warm_cache`,
+      `run_ingest` or the season-review harvest.
 - [ ] Deploy `FplOracleAutopilot` and the picks stack: the cloud jobs run the
       old code until then. Needs the owner's AWS sign-in, before 1 Jan 18:30 UTC.
+
+## Half-season review (GW1-17, 2026-12-29)
+
+Owner 1,024 points; FPL average 918; the 19 roster creators with a known team
+averaged 1,104. Findings, from public FPL data and our stored runs:
+
+- The 80-point gap to the creators: 31 in GW1 (12 of it their Bench Boosts), a
+  gain of 12 in GW2-3, 60 lost from GW4 on. Luck alone could move the total by
+  about 50 either way. By position, defenders account for 73. Captains were level.
+- `coefficient` is price in £m plus a 0-1 consensus score, so £1m of price
+  outweighs the whole consensus. Over 15 weeks, the five moves that ranking put
+  top gained +0.3 points a week over the next four, against +0.2 for a random
+  legal move with 3+ backers. Ranking by creators' ownership a week earlier gained
+  +2.3; by our extracted votes, without price, +1.6.
+- Replaying one transfer a week from GW5, GW8 and GW11 did NOT show a reliable
+  season gain for any rule, so treat this as strong evidence about the ranking,
+  weak evidence about the points it is worth.
+- We heard 62% of each creator's real 15 from videos (keepers 49%, defenders 61%).
+  Their actual teams are public after each deadline and are not used.
+- Creator weights barely tracked this season's points (correlation 0.2, n=19).
+- [ ] Proposed, awaiting the owner: use creators' actual teams as a signal, and
+      take price out of the transfer ranking.

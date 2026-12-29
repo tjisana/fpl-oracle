@@ -45,6 +45,7 @@ from fpl_oracle.ingest.run_ingest import (
     eligible_creators,
     filter_min_duration,
     videos_for_creator,
+    videos_from_source,
 )
 from fpl_oracle.ingest.sourcing import (
     DEFAULT_TRANSCRIPT_SOURCE,
@@ -280,8 +281,8 @@ def pick_gameweek_video(
     force_refresh: bool = False,
 ) -> list[VideoInfo]:
     """`gameweek`-qualifying, non-Short videos attributed to `creator`,
-    NEWEST FIRST — see `is_gameweek_video` for the explicit-vs-generic
-    match rule and what `published_after` gates.
+    NEWEST FIRST within each channel, the main channel before any extra
+    one — see `is_gameweek_video` for the explicit-vs-generic match rule and what `published_after` gates.
 
     Returns the ranked list rather than just the winner so the caller can
     fall back down it. The newest video is the right first choice, but
@@ -303,6 +304,24 @@ def pick_gameweek_video(
         if c.channel_id == creator.channel_id and c.creator_id != creator.creator_id
     ]
     attributed = videos_for_creator(creator, co_creators, videos)
+    # Extra channels go after the main one, whatever their date: only the first
+    # candidate is sure to be fetched, and that must be the creator's own team
+    # video when there is one. The pipeline orders opinions by date itself.
+    for extra in creator.extra_sources:
+        try:
+            listing = list_recent_videos(
+                extra.channel_id, max_results=VIDEOS_PER_CHANNEL, force_refresh=force_refresh
+            )
+        except (YouTubeApiError, httpx.HTTPError) as e:
+            # An extra channel failing must not cost the creator their main one.
+            logger.warning(
+                "run_extract: %s — listing %s failed: %s",
+                creator.creator_id,
+                extra.channel_title,
+                e,
+            )
+            continue
+        attributed += videos_from_source(extra, listing)
     try:
         durations = get_video_durations([v.video_id for v in attributed])
     except YouTubeApiError as e:
@@ -327,7 +346,7 @@ class VideoSelection(BaseModel):
     candidates: list[VideoInfo] = Field(
         default_factory=list,
         description=(
-            "every qualifying video, newest first. `video` is the newest; the rest are "
+            "every qualifying video, in the order to try them. `video` is the first; the rest are "
             "fallbacks for when it cannot be read (see `_resolve_transcript`)."
         ),
     )

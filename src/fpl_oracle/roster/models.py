@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import IntEnum, StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class CreatorStatus(StrEnum):
@@ -96,6 +96,16 @@ class ClaimedFinish(BaseModel):
     count: int = 1
 
 
+class ExtraSource(BaseModel):
+    """Another channel a creator regularly appears on. Only uploads whose title
+    contains `title_filter` (case-insensitive) are theirs, so the rest of that
+    channel is never read."""
+
+    channel_id: str
+    channel_title: str
+    title_filter: str = Field(min_length=1)
+
+
 class Creator(BaseModel):
     creator_id: str
     name: str
@@ -116,6 +126,8 @@ class Creator(BaseModel):
     # filter. At most one of these should be meaningfully set per creator.
     title_filter: str | None = None
     channel_primary: bool = False
+    # Channels read in addition to `channel_id`.
+    extra_sources: list[ExtraSource] = []
 
     real_name: str | None = None
     fpl_team_id: int | None = None

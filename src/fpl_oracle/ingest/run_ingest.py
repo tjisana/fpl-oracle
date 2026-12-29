@@ -31,7 +31,7 @@ from fpl_oracle.ingest.youtube_client import (
     get_video_durations,
     list_recent_videos,
 )
-from fpl_oracle.roster.models import Creator, CreatorStatus
+from fpl_oracle.roster.models import Creator, CreatorStatus, ExtraSource
 from fpl_oracle.roster.registry import REGISTRY
 
 TARGET_TRANSCRIPT_COUNT = 3
@@ -134,6 +134,12 @@ def videos_for_creator(
         return [v for v in videos if not any(needle in v.title.lower() for needle in claim_needles)]
 
     return list(videos)
+
+
+def videos_from_source(source: ExtraSource, videos: list[VideoInfo]) -> list[VideoInfo]:
+    """The uploads on an extra channel that belong to the creator who lists it."""
+    needle = source.title_filter.lower()
+    return [v for v in videos if needle in v.title.lower()]
 
 
 def filter_min_duration(
