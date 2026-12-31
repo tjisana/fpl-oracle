@@ -58,7 +58,7 @@ function grants(template: Template): Record<string, string[]> {
 }
 
 const WRITABLE = ['extractions/*', 'ingest_state/*', 'locks/*', 'runs/*', 'transcripts/*'];
-const READABLE = [...WRITABLE, 'snapshots/*'].sort();
+const READABLE = [...WRITABLE, 'picks_state/*', 'snapshots/*'].sort();
 const inBucket = (paths: string[]) => paths.map((p) => `${BUCKET}/${p}`);
 
 test('the user gets exactly these grants and nothing else', () => {

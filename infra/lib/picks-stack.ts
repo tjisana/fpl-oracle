@@ -1,6 +1,4 @@
 import * as cdk from 'aws-cdk-lib/core';
-import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
-import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
@@ -10,11 +8,10 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
-import * as sns from 'aws-cdk-lib/aws-sns';
-import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
 import { FARGATE_UNSUPPORTED_AZS, YOUTUBE_SECRET_NAME } from './autopilot-stack';
 import { IMAGE_REPOSITORY_NAME, LIVE_TAG } from './deploy-stack';
+import { addJobAlerts } from './job-alerts';
 
 /**
  * The PAID cloud job: `python -m fpl_oracle.cloud_picks`, hourly on Fargate.
@@ -159,52 +156,12 @@ export class PicksStack extends cdk.Stack {
     });
     (hourlyRule.node.defaultChild as events.CfnRule).state = scheduleState.valueAsString;
 
-    // Alerts: non-zero exit, a container that never started, or a failed RunTask.
-    const alerts = new sns.Topic(this, 'AlertTopic', { displayName: 'fpl-oracle picks alerts' });
-    alerts.addSubscription(new subscriptions.EmailSubscription(alertEmail));
-    const stopped = { clusterArn: [cluster.clusterArn], lastStatus: ['STOPPED'] };
-    const failures: Record<string, Record<string, unknown>> = {
-      TaskFailedRule: { containers: { exitCode: [{ 'anything-but': 0 }] } },
-      TaskFailedToStartRule: { stopCode: ['TaskFailedToStart'] },
-    };
-    for (const [ruleId, match] of Object.entries(failures)) {
-      new events.Rule(this, ruleId, {
-        description: `fpl-oracle picks: ${ruleId}`,
-        eventPattern: {
-          source: ['aws.ecs'],
-          detailType: ['ECS Task State Change'],
-          detail: { ...stopped, ...match },
-        },
-        targets: [new targets.SnsTopic(alerts)],
-      });
-    }
-    const failedInvocations = new cloudwatch.Alarm(this, 'FailedInvocationsAlarm', {
-      alarmDescription: 'EventBridge could not start the picks task (RunTask failed)',
-      metric: new cloudwatch.Metric({
-        namespace: 'AWS/Events',
-        metricName: 'FailedInvocations',
-        dimensionsMap: { RuleName: hourlyRule.ruleName },
-        statistic: 'Sum',
-        period: cdk.Duration.minutes(5),
-      }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    addJobAlerts(this, {
+      job: 'picks',
+      subject: 'The job that turns creator videos into picks',
+      alertEmail,
+      logGroup,
     });
-    failedInvocations.addAlarmAction(new cwActions.SnsAction(alerts));
-    // The rules' topic policy only lets EventBridge publish; alarms need their own.
-    alerts.addToResourcePolicy(
-      new iam.PolicyStatement({
-        actions: ['sns:Publish'],
-        principals: [new iam.ServicePrincipal('cloudwatch.amazonaws.com')],
-        resources: [alerts.topicArn],
-        conditions: {
-          StringEquals: { 'aws:SourceAccount': this.account },
-          ArnLike: { 'aws:SourceArn': failedInvocations.alarmArn },
-        },
-      }),
-    );
 
     new cdk.CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
     new cdk.CfnOutput(this, 'TaskDefinitionFamily', { value: taskDefinition.family });

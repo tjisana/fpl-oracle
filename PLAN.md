@@ -477,9 +477,13 @@ histories stay on record. 14 active creators from GW5.
       `run_ingest` or the season-review harvest.
 - [x] Engine code deploys itself after each merge (`deploy-engine` in `ci.yml`,
       `FplOracleDeploy` stack; owner's choice 2026-12-29).
-- [ ] One-time setup of that on the owner's laptop (`infra/README.md`, "Putting
-      new engine code live"). Until then the cloud jobs run the old code. Before
-      1 Jan 18:30 UTC.
+- [x] One-time setup of that on the owner's laptop, done 2026-12-30.
+- [x] A long captaincy note no longer costs the report its commentary; both cloud
+      jobs save their errors in the bucket (2026-12-31).
+- [ ] Deploy the quieter, plain-English alerts from the laptop: `FplOracleAutopilot`,
+      `FplOraclePicks`, `FplOracleCloudSession` (`infra/README.md`, "Alerts").
+- [ ] Find out why the autopilot crashed about 35 s in, on 30 Dec 03:15 and 14:15 and
+      31 Dec 10:15 UTC. The AWS logs have it; the next one lands in `errors.json`.
 
 ## Half-season review (GW1-17, 2026-12-29)
 

@@ -73,11 +73,9 @@ What it creates:
   `GEMINI_API_KEY_FREE` and `YOUTUBE_API_KEY`.
 - A least-privilege task role (list/get/put/delete only under `ingest_state/`,
   `transcripts/`, `locks/`), a 30-day log group (stream prefix `autopilot`),
-  and an SNS topic `fpl-oracle autopilot alerts` fed by EventBridge rules for
-  any container exit code other than 0 and for tasks that fail to start
-  (exit codes: 0 ok or lock-held skip, 1 error, 2 bad config, 3 lock lost, 4 watchdog abort, 5 lock unreadable at release, 6 every channel scan failed), plus an alarm
-  on the rule's `FailedInvocations` metric for RunTask failures (permissions,
-  missing image, no capacity), which emit no ECS task event.
+  and email alerts (see "Alerts" below). Exit codes: 0 ok or lock-held skip,
+  1 error, 2 bad config, 3 lock lost, 4 watchdog abort, 5 lock unreadable at
+  release, 6 every channel scan failed.
 
 Before the first run, overwrite both secrets in the Secrets Manager console
 (or `aws secretsmanager put-secret-value`).
@@ -115,12 +113,28 @@ deploy of this stack (synth fails with an error otherwise; a stack without an
 email would alert nobody).
 
 Alerts: AWS emails a confirmation link to the address after the first deploy.
-Click it, or no alert is ever delivered. Then verify the alarm path end to end
-(alarm name is in the CloudWatch console, `FailedInvocationsAlarm...`) and
-confirm an email arrives:
+Click it, or no alert is ever delivered.
+
+### Alerts (`lib/job-alerts.ts`, both job stacks)
+
+A run that did its work prints `fpl-oracle job ok`; one that skipped because
+another held the lock does not. An alarm emails one plain
+sentence when three hours pass without that line, and another when it returns.
+One failed run sends nothing. Watching for success also catches a task that never
+starts, a missing image and a stopped schedule.
+
+Each failure's error is saved in the bucket: `ingest_state/errors.json` for the
+autopilot, `picks_state/errors.json` for picks (the last 30). Not saved: a run
+killed for taking 90 minutes, one with a missing key, or one that never started;
+use the AWS logs.
+
+After a first deploy the alarm sits in ALARM, silently, until the first good run,
+which sends "is running again". Check that each job sends it. The line is printed by the image, so put new code live
+before deploying a stack that watches for it. Then test the path; the alarm goes
+back to OK by itself and sends the second email:
 
 ```sh
-aws cloudwatch set-alarm-state --alarm-name <name> --state-value ALARM --state-reason test
+aws cloudwatch set-alarm-state --alarm-name <NoGoodRunAlarm name> --state-value ALARM --state-reason test
 ```
 
 The first real synth does a read-only default-VPC lookup and writes
@@ -143,7 +157,7 @@ nuance pass in the last 24 hours before a deadline. Results go to
 `extractions/` and `runs/`; load them with `cloud_state outputs`.
 
 Same shape as the autopilot stack (same image, Fargate size, schedule parameter
-and alert rules), but separate, so the autopilot never holds a paid key. It can
+and alerts), but separate, so the autopilot never holds a paid key. It can
 write only `extractions/`, `runs/`, `picks_state/` and its own lock, and only
 reads `transcripts/`.
 
@@ -173,7 +187,7 @@ touches neither of the other stacks.
 |---|---|---|---|
 | `ingest_state/`, `transcripts/`, `extractions/`, `runs/` | yes | yes | no |
 | `locks/` | yes | yes | yes (releasing the sync lock) |
-| `snapshots/` | yes | no | no |
+| `snapshots/`, `picks_state/` | yes | no | no |
 
 It has no access to anything else: no other bucket or service, no old object
 versions, no bucket settings. The bucket is versioned, so the owner can restore
@@ -181,7 +195,7 @@ a file that a session overwrote.
 
 A session can still disrupt the live autopilot, because they share the lock and
 the ledger. A lock left with a far-future expiry makes the hourly ticks skip
-with exit 0, which sends no alert, and the next tick builds on a bad ledger. Restoring is a manual job.
+(the owner is emailed after three hours), and the next tick builds on a bad ledger. Restoring is a manual job.
 
 Sessions load and save with `python -m fpl_oracle.ingest.cloud_state`:
 `pull`/`push` for `ingest_state/` and `transcripts/`, `outputs` for

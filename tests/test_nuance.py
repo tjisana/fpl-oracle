@@ -424,6 +424,35 @@ class TestCallModelRetry:
         assert len(calls) == 1 + nuance_mod.MAX_VALIDATION_RETRIES
 
 
+def test_text_over_the_limit_is_shortened_not_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-31: a long captaincy note cost the report its whole commentary."""
+    long = "Haaland is safe but Wirtz has the fixture. " * 60
+    wire = _wire_with_out_of_range_severity()
+    wire.captaincy_note = wire.players[0].summary = wire.players[0].concerns[0].note = long
+    wire.players[0].concerns[0].severity = 2
+    calls: list[dict] = []
+
+    def parse(**kwargs):
+        calls.append(kwargs)
+        return _FakeResponse(wire)
+
+    _fake_client(monkeypatch, parse)
+
+    result = nuance_mod._call_model("evidence bundle")
+
+    assert len(calls) == 1  # no paid retry
+    shortened = [
+        (1200, result.captaincy_note),
+        (240, result.players[0].summary),
+        (240, result.players[0].concerns[0].note),
+    ]
+    for limit, text in shortened:
+        assert text is not None
+        assert limit - 20 < len(text) <= limit
+        assert long.startswith(text.removesuffix("…"))
+        assert long[len(text) - 1] in " ,."  # cut between words
+
+
 class TestGenerateNuance:
     def test_api_error_is_non_fatal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The squad is already solved when this runs — a nuance failure must

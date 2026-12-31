@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from fpl_oracle.ingest.cloud_sync import (
     SYNC_PAIRS,
@@ -29,8 +29,10 @@ from fpl_oracle.ingest.cloud_sync import (
     push_all,
     write_last_tick,
 )
+from fpl_oracle.ingest.job_log import JOB_OK_LINE, describe, record_error
 
 BUCKET_ENV_VAR = "DATA_BUCKET"
+ERRORS_KEY = "ingest_state/errors.json"
 
 
 LOST_LOCK_EXIT = 3
@@ -180,6 +182,10 @@ def record_last_tick(result: object | None, exit_code: int, *, outcome: str | No
         print(f"cloud_tick: could not write last_tick.json ({e!r})", file=sys.stderr)
 
 
+def _save_error(store: ObjectStore, exit_code: int, error: str) -> None:
+    record_error(store, ERRORS_KEY, exit_code=exit_code, error=error, now=datetime.now(UTC))
+
+
 def run(
     argv: Sequence[str] | None = None,
     *,
@@ -243,6 +249,7 @@ def run(
         return 0
     except Exception as e:  # noqa: BLE001 - not "held": a permission/store problem; alert
         print(f"cloud_tick: cannot take the lock ({e!r}); this is NOT a held lock", file=sys.stderr)
+        _save_error(store, LOCK_FAILED_EXIT, f"cannot take the S3 lock\n{describe(e)}")
         return LOCK_FAILED_EXIT
     interval = (
         heartbeat_interval if heartbeat_interval is not None else lock.ttl.total_seconds() / 6
@@ -310,21 +317,37 @@ def run(
         except Exception as e:  # noqa: BLE001 - the TTL clears the lock anyway
             print(f"cloud_tick: lock release failed ({e!r}); TTL will expire it", file=sys.stderr)
     if lost:
+        _save_error(store, LOST_LOCK_EXIT, "S3 lock lost during the tick; ingest_state not saved")
         return LOST_LOCK_EXIT
     if rc == 0 and lock.release_unreadable:
         print("cloud_tick: exiting 5: could not read our own lock at release", file=sys.stderr)
+        _save_error(store, LOCK_UNREADABLE_EXIT, "our own S3 lock was unreadable at release")
         return LOCK_UNREADABLE_EXIT
     if rc == 0 and _every_scan_failed(last_result):
         print(
             "cloud_tick: exiting 6: every channel scan failed (check the YouTube key/quota)",
             file=sys.stderr,
         )
+        reasons = "\n".join(list(getattr(last_result, "errors", []))[:3])
+        _save_error(store, SCAN_FAILED_EXIT, f"every channel scan failed\n{reasons}")
         return SCAN_FAILED_EXIT
+    if rc == 0:
+        # Not on a skip above: a job that hangs every time would look healthy
+        # whenever the next one found its lock.
+        print(JOB_OK_LINE)
     return rc
 
 
 def main() -> None:
-    sys.exit(run())
+    bucket = os.environ.get(BUCKET_ENV_VAR)
+    store = S3ObjectStore(bucket) if bucket else None
+    try:
+        code = run(store=store)
+    except Exception as e:
+        if store is not None:
+            _save_error(store, 1, describe(e))
+        raise
+    sys.exit(code)
 
 
 if __name__ == "__main__":

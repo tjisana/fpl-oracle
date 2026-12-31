@@ -17,6 +17,7 @@ from fpl_oracle import cloud_picks as cp
 from fpl_oracle.extract import extractor
 from fpl_oracle.extract.extractor import ExtractionError
 from fpl_oracle.extract.run_extract import LISTING_FAILED, ExtractionRunSummary
+from fpl_oracle.ingest.job_log import JobErrors
 from fpl_oracle.pipeline import NoConsensusEvidenceError
 from fpl_oracle.report.models import NuanceRecord, SquadNuance
 from tests.test_cloud_sync import FakeStore
@@ -170,6 +171,40 @@ def test_a_failed_nuance_pass_alerts_and_is_retried_until_it_works(world: World)
     assert world.run() == 0
     assert world.run() == 0
     assert world.solves == [True, True]
+
+
+def test_failures_are_saved_where_a_cloud_session_can_read_them(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.videos = ["v1"]
+    world.now = DEADLINE - timedelta(hours=20)
+    world.nuance_broken = True
+    world.run()
+    world.nuance_broken = False
+    world.run()
+
+    def crash(*_: object, **__: object) -> None:
+        raise RuntimeError("FPL is down")
+
+    monkeypatch.setattr(cp, "_work", crash)
+    assert world.run() == 1
+    saved = JobErrors.model_validate_json(world.store.objects[cp.ERRORS_KEY]).errors
+    assert [e.exit_code for e in saved] == [1, 1]
+    assert "nuance pass failed: 529" in saved[0].error
+    assert "RuntimeError: FPL is down" in saved[1].error
+
+
+def test_an_extraction_crash_is_saved_with_its_own_error(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def crash(*_: object, **__: object) -> ExtractionRunSummary:
+        raise RuntimeError("roster file missing")
+
+    monkeypatch.setattr(cp, "run_extraction", crash)
+    assert world.run() == 1
+    saved = JobErrors.model_validate_json(world.store.objects[cp.ERRORS_KEY]).errors
+    assert "RuntimeError: roster file missing" in saved[0].error
+    assert "roster file missing" not in world.state.last_outcome
 
 
 def test_a_held_back_nuance_is_still_added_after_several_good_ones(world: World) -> None:

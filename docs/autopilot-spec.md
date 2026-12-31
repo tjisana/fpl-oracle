@@ -209,7 +209,7 @@ watchdog stops lock renewal (the TTL then frees the lock), prints
 (60 s) best-effort push of `transcripts/` ONLY (never the ledger of a hung
 tick), and ends the process with `os._exit(4)` (the main thread may be hung, so
 an exception cannot be relied on). Exit code 4 makes ECS report a failed
-container, which fires the existing alert. `cloud_state topup` has NO cap: it
+container. No single failure emails anyone; three hours without a good run do (`infra/README.md`, "Alerts"). `cloud_state topup` has NO cap: it
 is interactive (Ctrl-C works), keeps its heartbeat, and must never `os._exit`.
 
 Placeholder-secret guard: `cloud_tick.run` checks `GEMINI_API_KEY_FREE` and
@@ -221,7 +221,7 @@ unaffected.
 Lock failure modes (exit codes): 0 = lock genuinely held by a live holder (skip);
 1 = the lock cannot be taken for any other reason (`PutObject` denied on
 `locks/`, or the create is refused while the lock reads as missing even after one
-retry: `LockUnavailableError`), so the alert fires instead of looking like "held";
+retry: `LockUnavailableError`), so it counts as a failed run instead of looking like "held";
 3 = lock lost during the tick; 4 = max-runtime abort; 6 = every channel scan
 failed (a tick that ran with `channels_failed` > 0 and `channels_scanned` == 0: a
 revoked or over-quota YouTube key; only when the tick itself returned 0 and the

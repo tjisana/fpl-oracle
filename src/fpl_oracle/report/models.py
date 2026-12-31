@@ -81,8 +81,9 @@ class SquadNuance(BaseModel):
     players: list[PlayerNuance] = Field(default_factory=list)
     captaincy_note: str | None = Field(
         default=None,
-        max_length=600,
-        description="what the creators said about the armband, including the case against",
+        max_length=1200,
+        description="what the creators said about the armband, including the case against; "
+        "at most four sentences",
     )
     squad_notes: list[str] = Field(
         default_factory=list,

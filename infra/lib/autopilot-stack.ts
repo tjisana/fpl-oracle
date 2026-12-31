@@ -1,6 +1,4 @@
 import * as cdk from 'aws-cdk-lib/core';
-import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
-import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
@@ -10,10 +8,9 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
-import * as sns from 'aws-cdk-lib/aws-sns';
-import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
 import { IMAGE_REPOSITORY_NAME, LIVE_TAG } from './deploy-stack';
+import { addJobAlerts } from './job-alerts';
 
 /**
  * fpl-oracle cloud autopilot: one `autopilot tick --no-captions` per hour in
@@ -196,78 +193,14 @@ export class AutopilotStack extends cdk.Stack {
       ],
     });
 
-    // Failure alerting. Exit codes of cloud_tick: 0 = ok OR lock-held skip,
-    // 1 = error, 2 = bad config (missing DATA_BUCKET, placeholder secret),
-    // 3 = lock lost during the tick, 4 = max-runtime watchdog abort, 5 = could
-    // not read our own lock at release, 6 = every channel scan failed.
-    // Anything non-zero emails the owner.
-    const alerts = new sns.Topic(this, 'AlertTopic', {
-      displayName: 'fpl-oracle autopilot alerts',
-    });
-    alerts.addSubscription(new subscriptions.EmailSubscription(props.alertEmail));
-    new events.Rule(this, 'TaskFailedRule', {
-      description: 'Autopilot container stopped with a non-zero exit code',
-      eventPattern: {
-        source: ['aws.ecs'],
-        detailType: ['ECS Task State Change'],
-        detail: {
-          clusterArn: [cluster.clusterArn],
-          lastStatus: ['STOPPED'],
-          containers: { exitCode: [{ 'anything-but': 0 }] },
-        },
-      },
-      targets: [new targets.SnsTopic(alerts)],
-    });
-    // A task that never started a container (image pull failure, secret
-    // fetch failure) has no exit code, so the rule above cannot see it.
-    new events.Rule(this, 'TaskFailedToStartRule', {
-      description: 'Autopilot task failed before its container started',
-      eventPattern: {
-        source: ['aws.ecs'],
-        detailType: ['ECS Task State Change'],
-        detail: {
-          clusterArn: [cluster.clusterArn],
-          lastStatus: ['STOPPED'],
-          stopCode: ['TaskFailedToStart'],
-        },
-      },
-      targets: [new targets.SnsTopic(alerts)],
-    });
-
     (hourlyRule.node.defaultChild as events.CfnRule).state = scheduleState.valueAsString;
 
-    // RunTask failures (permissions, missing image, no capacity) emit no ECS
-    // task event, so the rules above never see them. They do show up as
-    // FailedInvocations on the schedule rule.
-    const failedInvocations = new cloudwatch.Alarm(this, 'FailedInvocationsAlarm', {
-      alarmDescription: 'EventBridge could not start the autopilot task (RunTask failed)',
-      metric: new cloudwatch.Metric({
-        namespace: 'AWS/Events',
-        metricName: 'FailedInvocations',
-        dimensionsMap: { RuleName: hourlyRule.ruleName },
-        statistic: 'Sum',
-        period: cdk.Duration.minutes(5),
-      }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    addJobAlerts(this, {
+      job: 'autopilot',
+      subject: 'The job that collects creator videos',
+      alertEmail: props.alertEmail,
+      logGroup,
     });
-    failedInvocations.addAlarmAction(new cwActions.SnsAction(alerts));
-    // targets.SnsTopic wrote a topic policy that only lets EventBridge publish;
-    // CloudWatch alarms need their own statement, scoped to this account and
-    // to this alarm.
-    alerts.addToResourcePolicy(
-      new iam.PolicyStatement({
-        actions: ['sns:Publish'],
-        principals: [new iam.ServicePrincipal('cloudwatch.amazonaws.com')],
-        resources: [alerts.topicArn],
-        conditions: {
-          StringEquals: { 'aws:SourceAccount': this.account },
-          ArnLike: { 'aws:SourceArn': failedInvocations.alarmArn },
-        },
-      }),
-    );
 
     new cdk.CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
     new cdk.CfnOutput(this, 'TaskDefinitionFamily', { value: taskDefinition.family });

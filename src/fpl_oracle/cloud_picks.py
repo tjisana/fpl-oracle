@@ -55,6 +55,7 @@ from fpl_oracle.ingest.cloud_sync import (
     SyncError,
     pull,
 )
+from fpl_oracle.ingest.job_log import JOB_OK_LINE, describe, record_error
 from fpl_oracle.ingest.output_sync import EXTRACTIONS_PREFIX, OUTPUT_PAIRS, sync_outputs
 from fpl_oracle.ingest.transcripts import DEFAULT_TRANSCRIPT_DIR
 from fpl_oracle.logging_setup import configure_logging
@@ -69,6 +70,7 @@ REQUIRED_SECRET_VARS = ("ANTHROPIC_API_KEY", "YOUTUBE_API_KEY")
 PLACEHOLDER = "REPLACE_ME"
 
 STATE_KEY = "picks_state/state.json"
+ERRORS_KEY = "picks_state/errors.json"
 LOCK_KEY = "locks/picks.lock"
 
 # A normal gameweek is about 22 videos spread over several days.
@@ -298,8 +300,9 @@ def _work(
     summary: ExtractionRunSummary | None = None
     try:
         summary = run_extraction(gameweek, published_after, cached_only=True, gate=gate)
-    except Exception:  # still solve on what we have: the deadline does not wait
+    except Exception as e:  # still solve on what we have: the deadline does not wait
         logger.exception("cloud_picks: extraction stopped early")
+        record_error(store, ERRORS_KEY, exit_code=ERROR_EXIT, error=describe(e), now=now())
     _sync(store)
     code, outcome = _solve(store, state, gate, gameweek, deadline - now())
     outcome = f"{gate.extracted} new extraction(s), {outcome}"
@@ -316,6 +319,10 @@ def _work(
     state.last_run_at = now()
     state.last_outcome = outcome
     save_state(store, state)
+    if code and summary is not None:
+        # For the saved error only: these are other services' own words.
+        reasons = [f"{who}: {why}"[:150] for who, why in summary.failures]
+        outcome = "\n".join([outcome, *reasons])
     return code, outcome
 
 
@@ -341,7 +348,6 @@ def run(
             logger.error("cloud_picks: %s is not set", BUCKET_ENV_VAR)
             return CONFIG_EXIT
         store = S3ObjectStore(bucket)
-
     started = clock()
     lock = S3Lock(store, key=LOCK_KEY, ttl=LOCK_TTL, now=now)
     try:
@@ -349,6 +355,9 @@ def run(
     except LockHeldError as e:
         logger.info("cloud_picks: another run is active, skipping (%s)", e)
         return 0
+    except Exception as e:
+        record_error(store, ERRORS_KEY, exit_code=ERROR_EXIT, error=describe(e), now=now())
+        raise
 
     def overrun() -> None:
         logger.error("cloud_picks: exceeded max runtime, aborting")
@@ -363,9 +372,16 @@ def run(
             store, now, lambda: clock() - started > PAID_CALL_CUTOFF.total_seconds()
         )
         logger.log(logging.ERROR if code else logging.INFO, "cloud_picks: %s", outcome)
+        if not code:
+            # Not on a skip above: a job that hangs every time would look healthy
+            # whenever the next one found its lock.
+            print(JOB_OK_LINE)
+        else:
+            record_error(store, ERRORS_KEY, exit_code=code, error=outcome, now=now())
         return code
-    except Exception:
+    except Exception as e:
         logger.exception("cloud_picks: failed")
+        record_error(store, ERRORS_KEY, exit_code=ERROR_EXIT, error=describe(e), now=now())
         return ERROR_EXIT
     finally:
         watchdog.cancel()

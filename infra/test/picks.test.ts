@@ -132,33 +132,6 @@ test('it is hourly, starts disabled, and never launches in us-east-1e', () => {
   template.resourceCountIs('AWS::EC2::NatGateway', 0);
 });
 
-test('every kind of failure emails the owner', () => {
-  const template = synth();
-  const toTopic = [Match.objectLike({ Arn: { Ref: Match.stringLikeRegexp('AlertTopic') } })];
-  for (const match of [
-    { containers: { exitCode: [{ 'anything-but': 0 }] } },
-    { stopCode: ['TaskFailedToStart'] },
-  ]) {
-    template.hasResourceProperties('AWS::Events::Rule', {
-      EventPattern: { source: ['aws.ecs'], detail: Match.objectLike({ lastStatus: ['STOPPED'], ...match }) },
-      Targets: toTopic,
-    });
-  }
-  template.hasResourceProperties('AWS::CloudWatch::Alarm', {
-    MetricName: 'FailedInvocations',
-    AlarmActions: [{ Ref: Match.stringLikeRegexp('AlertTopic') }],
-  });
-  template.hasResourceProperties('AWS::SNS::TopicPolicy', {
-    PolicyDocument: {
-      Statement: Match.arrayWith([
-        Match.objectLike({ Principal: { Service: 'events.amazonaws.com' } }),
-        Match.objectLike({ Principal: { Service: 'cloudwatch.amazonaws.com' } }),
-      ]),
-    },
-  });
-  template.hasResourceProperties('AWS::SNS::Subscription', { Protocol: 'email', Endpoint: 'owner@example.com' });
-});
-
 test.each([
   ['dataBucketName', /FPL_ORACLE_DATA_BUCKET/],
   ['alertEmail', /FPL_ORACLE_ALERT_EMAIL/],
@@ -173,4 +146,12 @@ test('runs the image GitHub Actions puts live', () => {
   const [task] = Object.values(synth().findResources('AWS::ECS::TaskDefinition'));
   const image = JSON.stringify(task.Properties.ContainerDefinitions[0].Image);
   expect(image).toContain('/fpl-oracle:live"');
+});
+
+test('alerts keep the topic the owner already confirmed', () => {
+  const t = synth();
+  // A renamed topic would need its email address confirmed again.
+  expect(Object.keys(t.findResources('AWS::SNS::Topic'))).toEqual(['AlertTopic2720D535']);
+  t.hasResourceProperties('AWS::SNS::Topic', { DisplayName: 'fpl-oracle picks alerts' });
+  t.resourceCountIs('AWS::CloudWatch::Alarm', 1);
 });

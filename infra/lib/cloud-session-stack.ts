@@ -25,7 +25,7 @@ import { STATE_PREFIXES } from './autopilot-stack';
 export const SESSION_WRITE_PREFIXES = [...STATE_PREFIXES, 'extractions/', 'runs/'] as const;
 
 /** Read-only for sessions: the price history is written by the snapshot Lambda alone. */
-export const SESSION_READ_ONLY_PREFIXES = ['snapshots/'] as const;
+export const SESSION_READ_ONLY_PREFIXES = ['snapshots/', 'picks_state/'] as const;
 
 /** Deleting is needed only to release the sync lock (`S3Lock.release`). */
 export const SESSION_DELETE_PREFIX = 'locks/';

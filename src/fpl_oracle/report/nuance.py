@@ -134,16 +134,28 @@ class _WireNuance(BaseModel):
     squad_notes: list[str] = Field(description=_desc(SquadNuance, "squad_notes"))
 
 
+def _clip(text: str, model: type[BaseModel], name: str) -> str:
+    """Shorten `text` to the field's limit, at a word, marked with an ellipsis.
+    Running long is no reason to lose the whole commentary."""
+    limit = next(
+        m.max_length for m in model.model_fields[name].metadata if hasattr(m, "max_length")
+    )
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:") + "…"
+
+
 def _to_strict(wire: _WireNuance) -> SquadNuance:
     return SquadNuance(
         players=[
             PlayerNuance(
                 player_id=p.player_id,
-                summary=p.summary,
+                summary=_clip(p.summary, PlayerNuance, "summary"),
                 concerns=[
                     Concern(
                         kind=c.kind,
-                        note=c.note,
+                        note=_clip(c.note, Concern, "note"),
                         creator_ids=c.creator_ids,
                         severity=c.severity,
                     )
@@ -152,7 +164,11 @@ def _to_strict(wire: _WireNuance) -> SquadNuance:
             )
             for p in wire.players
         ],
-        captaincy_note=wire.captaincy_note,
+        captaincy_note=(
+            None
+            if wire.captaincy_note is None
+            else _clip(wire.captaincy_note, SquadNuance, "captaincy_note")
+        ),
         squad_notes=wire.squad_notes,
     )
 

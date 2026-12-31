@@ -170,25 +170,6 @@ test('logs go to a 30-day log group under the autopilot stream prefix', () => {
   });
 });
 
-test('a non-zero container exit emails the owner via the autopilot topic', () => {
-  const template = synth({ alertEmail: 'owner@example.com' });
-  template.hasResourceProperties('AWS::SNS::Topic', { DisplayName: 'fpl-oracle autopilot alerts' });
-  template.hasResourceProperties('AWS::Events::Rule', {
-    EventPattern: {
-      source: ['aws.ecs'],
-      'detail-type': ['ECS Task State Change'],
-      detail: Match.objectLike({
-        lastStatus: ['STOPPED'],
-        containers: { exitCode: [{ 'anything-but': 0 }] },
-      }),
-    },
-  });
-  template.hasResourceProperties('AWS::SNS::Subscription', {
-    Protocol: 'email',
-    Endpoint: 'owner@example.com',
-  });
-});
-
 test('a missing alert email is a synth error on this stack', () => {
   const app = appWithRealContext();
   new AutopilotStack(app, 'Test', {
@@ -219,41 +200,6 @@ test('the secrets are pinned to REPLACE_ME so a deploy can never overwrite a rea
   });
 });
 
-test('a task that fails to start alerts through the same topic', () => {
-  const template = synth();
-  template.hasResourceProperties('AWS::Events::Rule', {
-    EventPattern: {
-      source: ['aws.ecs'],
-      'detail-type': ['ECS Task State Change'],
-      detail: Match.objectLike({ lastStatus: ['STOPPED'], stopCode: ['TaskFailedToStart'] }),
-    },
-    Targets: [Match.objectLike({ Arn: { Ref: Match.stringLikeRegexp('AlertTopic') } })],
-  });
-});
-
-test('EventBridge and CloudWatch alarms are both allowed to publish to the alert topic', () => {
-  synth().hasResourceProperties('AWS::SNS::TopicPolicy', {
-    PolicyDocument: {
-      Statement: Match.arrayWith([
-        Match.objectLike({
-          Action: 'sns:Publish',
-          Effect: 'Allow',
-          Principal: { Service: 'events.amazonaws.com' },
-        }),
-        Match.objectLike({
-          Action: 'sns:Publish',
-          Effect: 'Allow',
-          Principal: { Service: 'cloudwatch.amazonaws.com' },
-          Condition: {
-            StringEquals: { 'aws:SourceAccount': ACCOUNT },
-            ArnLike: { 'aws:SourceArn': Match.anyValue() },
-          },
-        }),
-      ]),
-    },
-  });
-});
-
 test('tasks only launch in public subnets, never in us-east-1e', () => {
   const rules = Object.values(synth().findResources('AWS::Events::Rule'));
   const hourly = rules.find((r) => r.Properties.ScheduleExpression);
@@ -262,17 +208,6 @@ test('tasks only launch in public subnets, never in us-east-1e', () => {
   // Fixture subnet i lives in AZ letter AZ_LETTERS[i]; index 4 is us-east-1e.
   expect(subnets).toHaveLength(5);
   expect(subnets).not.toContain('subnet-00000000000000004');
-});
-
-test('a failed RunTask invocation raises an alarm to the alert topic', () => {
-  synth().hasResourceProperties('AWS::CloudWatch::Alarm', {
-    Namespace: 'AWS/Events',
-    MetricName: 'FailedInvocations',
-    Dimensions: [{ Name: 'RuleName', Value: Match.anyValue() }],
-    Threshold: 1,
-    ComparisonOperator: 'GreaterThanOrEqualToThreshold',
-    AlarmActions: [{ Ref: Match.stringLikeRegexp('AlertTopic') }],
-  });
 });
 
 test('the schedule state is a parameter that defaults to DISABLED', () => {
@@ -301,4 +236,12 @@ test('runs the image GitHub Actions puts live', () => {
   const [task] = Object.values(synth().findResources('AWS::ECS::TaskDefinition'));
   const image = JSON.stringify(task.Properties.ContainerDefinitions[0].Image);
   expect(image).toContain('/fpl-oracle:live"');
+});
+
+test('alerts keep the topic the owner already confirmed', () => {
+  const t = synth();
+  // A renamed topic would need its email address confirmed again.
+  expect(Object.keys(t.findResources('AWS::SNS::Topic'))).toEqual(['AlertTopic2720D535']);
+  t.hasResourceProperties('AWS::SNS::Topic', { DisplayName: 'fpl-oracle autopilot alerts' });
+  t.resourceCountIs('AWS::CloudWatch::Alarm', 1);
 });
