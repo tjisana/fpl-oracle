@@ -1,7 +1,7 @@
 /** Fetches what each screen needs and hands it to the pure builders. */
 import type { Move, Rivals, Week } from '../src/api/types.js'
 import { entryId } from './env.js'
-import { fpl, NotFoundError, type Bootstrap, type Picks } from './fpl.js'
+import { fpl, NotFoundError, type Bootstrap, type Entry, type Picks } from './fpl.js'
 import { buildMove, latestRun, type Owned } from './move.js'
 import { buildRivals, type LeagueInput } from './rivals.js'
 import { getStore } from './store.js'
@@ -9,6 +9,14 @@ import { buildReadiness, gameweekState, homeScreen, type LedgerFile, type Readin
 
 /** Bigger ones are the creators' public leagues, not friends. */
 const MAX_LEAGUE_SIZE = 100
+
+/** Leagues the owner does not compete in seriously (2027-01-01). */
+const IGNORED_LEAGUES = ['Rainmakers']
+
+type ClassicLeague = Entry['leagues']['classic'][number]
+
+export const isFollowed = (l: ClassicLeague) =>
+  l.league_type === 'x' && (l.rank_count ?? Infinity) <= MAX_LEAGUE_SIZE && !IGNORED_LEAGUES.includes(l.name.trim())
 
 const currentAndNext = (boot: Bootstrap) => ({
   current: boot.events.find((e) => e.is_current),
@@ -65,9 +73,7 @@ export async function loadRivals(now = new Date()): Promise<Rivals | null> {
   const [boot, entry] = await Promise.all([fpl.bootstrap(), fpl.entry(me)])
   const { current } = currentAndNext(boot)
   if (!current) return null
-  const friends = entry.leagues.classic.filter(
-    (l) => l.league_type === 'x' && (l.rank_count ?? Infinity) <= MAX_LEAGUE_SIZE,
-  )
+  const friends = entry.leagues.classic.filter(isFollowed)
   const [fixtures, live, leagues] = await Promise.all([
     fpl.fixtures(current.id),
     fpl.live(current.id),

@@ -21,7 +21,8 @@ this section wins; the numbered lines it changes say so.
   latest video and how long before the deadline their last video usually lands.
 - **Rivals** shows live points only next to other people's, because the
   official app already shows the owner's own. For each private league (up to
-  100 teams): the three teams above, the two below and the leader, with the
+  100 teams, leaving out Rainmakers, which the owner does not compete in
+  seriously: `IGNORED_LEAGUES` in `web/server/load.ts`): the three teams above, the two below and the leader, with the
   full table a tap away. Each rival line says whether they can still be caught
   this week, from the players the two squads do NOT share who are still to
   play. It assumes nobody still to play is left out, since a no-show brings on
