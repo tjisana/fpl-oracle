@@ -13,6 +13,7 @@ import pytest
 from rich.console import Console
 from youtube_transcript_api import IpBlocked
 
+from fpl_oracle.ingest import autopilot, cloud_tick
 from fpl_oracle.ingest import harvest as h
 from fpl_oracle.ingest import status as st
 from fpl_oracle.ingest.autopilot import (
@@ -28,10 +29,11 @@ from fpl_oracle.ingest.autopilot_budget import (
     BudgetPolicy,
     is_quota_wait,
 )
-from fpl_oracle.ingest.ledger import GameweekDeadline, load_ledger
+from fpl_oracle.ingest.ledger import GameweekDeadline, SavedDeadlines, load_ledger
 from fpl_oracle.ingest.transcripts import Transcript, save_transcript
 from fpl_oracle.roster.models import Creator
 from tests.test_autopilot_units import FakeUploads, creator, vid
+from tests.test_cloud_sync import FakeStore
 from tests.test_ingest_harvest import (
     MODEL,
     ApiError,
@@ -735,6 +737,44 @@ class TestDryRunSeesTheCache:
         res = run_tick(tmp_path, D - hrs(40), uploads, registry, dry_run=True)
         assert [p.video_id for p in res.planned] == ["v1"]
         assert not (tmp_path / "state").exists()
+
+
+class TestSavedDeadlinesFallback:
+    """The FPL site refuses the fetch: a tick still runs on saved deadlines."""
+
+    @pytest.fixture(autouse=True)
+    def _world(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def refused() -> dict:
+            raise RuntimeError("403 from bootstrap-static")
+
+        monkeypatch.chdir(tmp_path)  # the state and transcript dirs are relative
+        monkeypatch.setattr("fpl_oracle.fpl.client.get_bootstrap_static", refused)
+        monkeypatch.setattr("fpl_oracle.roster.registry.REGISTRY", [])
+        monkeypatch.setattr(
+            "fpl_oracle.ingest.autopilot.YouTubeUploadsClient", lambda: FakeUploads({}, {})
+        )
+        monkeypatch.setenv("GEMINI_API_KEY_FREE", "free-placeholder")
+        monkeypatch.setenv("FPL_GEMINI_FREE_ONLY", "1")  # restored after `run` forces it
+
+    def _saved(self) -> bytes:
+        now = datetime.now(UTC)
+        deadline = GameweekDeadline(gameweek=12, deadline=now + timedelta(days=2))
+        return SavedDeadlines(saved_at=now, deadlines=[deadline]).model_dump_json().encode()
+
+    def test_cloud_tick_pulls_the_saved_deadlines_and_exits_0(self) -> None:
+        store = FakeStore()
+        store.objects["ingest_state/deadlines.json"] = self._saved()
+        assert cloud_tick.run([], store=store) == 0
+        assert autopilot.LAST_RESULT is not None
+        assert (autopilot.LAST_RESULT.outcome, autopilot.LAST_RESULT.gameweek) == ("ran", 12)
+
+    def test_dry_run_writes_no_state(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        events = [{"id": 12, "deadline_time": "2099-01-01T00:00:00Z"}]
+        monkeypatch.setattr(
+            "fpl_oracle.fpl.client.get_bootstrap_static", lambda: {"events": events}
+        )
+        assert autopilot.main(["tick", "--dry-run"]) == 0
+        assert not Path("data/ingest_state/deadlines.json").exists()
 
 
 class TestNowFlag:

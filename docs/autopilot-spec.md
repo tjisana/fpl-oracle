@@ -68,6 +68,11 @@ The next gameweek is the first event whose deadline is in the future.
 Scans also run on the 08:10 UTC tick every day regardless, so a quota reset
 is never wasted.
 
+The deadlines come from FPL's bootstrap-static; each successful non-dry-run
+tick saves them to `ingest_state/deadlines.json`, and a tick whose fetch fails
+uses that copy if it is at most 7 days old (otherwise it fails with the fetch's
+error).
+
 ## Ledger (`ingest_state/ledger.json`)
 
 One row per discovered video, keyed by video_id: `creator_id, title,

@@ -183,6 +183,63 @@ class TestGameweekAssignment:
         assert got[1].deadline == datetime(2026, 11, 28, 17, 30, tzinfo=UTC)
 
 
+def _events() -> list[dict[str, object]]:
+    return [{"id": 12, "deadline_time": "2026-11-28T17:30:00Z"}]
+
+
+class FetchDownError(RuntimeError):
+    pass
+
+
+def _failing_fetch() -> list[dict[str, object]]:
+    raise FetchDownError("403 from bootstrap-static")
+
+
+class TestLoadDeadlines:
+    def test_live_success_saves(self, tmp_path: Path) -> None:
+        got = L.load_deadlines(_events, D, tmp_path)
+        assert got == L.deadlines_from_events(_events())
+        saved = L.SavedDeadlines.model_validate_json((tmp_path / "deadlines.json").read_text())
+        assert (saved.saved_at, saved.deadlines) == (D, got)
+
+    def test_fetch_failure_uses_saved(self, tmp_path: Path) -> None:
+        live = L.load_deadlines(_events, D, tmp_path)
+        assert L.load_deadlines(_failing_fetch, D + timedelta(days=7), tmp_path) == live
+
+    def test_failure_with_no_file_reraises(self, tmp_path: Path) -> None:
+        with pytest.raises(FetchDownError):
+            L.load_deadlines(_failing_fetch, D, tmp_path)
+
+    def test_too_old_file_reraises(self, tmp_path: Path) -> None:
+        L.load_deadlines(_events, D, tmp_path)
+        with pytest.raises(FetchDownError):
+            L.load_deadlines(_failing_fetch, D + timedelta(days=7, seconds=1), tmp_path)
+
+    @pytest.mark.parametrize(
+        "body",
+        [b"{not json", b"\xff\xfe", b'{"saved_at": "2026-11-28T17:30:00", "deadlines": []}'],
+    )
+    def test_corrupt_file_reraises_the_fetch_error(self, tmp_path: Path, body: bytes) -> None:
+        (tmp_path / "deadlines.json").write_bytes(body)
+        with pytest.raises(FetchDownError):
+            L.load_deadlines(_failing_fetch, D, tmp_path)
+
+    def test_save_false_writes_nothing(self, tmp_path: Path) -> None:
+        assert L.load_deadlines(_events, D, tmp_path / "state", save=False)
+        assert not (tmp_path / "state").exists()
+
+    def test_empty_live_result_keeps_the_saved_file(self, tmp_path: Path) -> None:
+        L.load_deadlines(_events, D, tmp_path)
+        before = (tmp_path / "deadlines.json").read_text()
+        assert L.load_deadlines(list, D + timedelta(days=1), tmp_path) == []
+        assert (tmp_path / "deadlines.json").read_text() == before
+
+    def test_write_failure_still_returns_the_live_ones(self, tmp_path: Path) -> None:
+        blocked = tmp_path / "state"
+        blocked.write_text("a file where the state dir should be")
+        assert L.load_deadlines(_events, D, blocked) == L.deadlines_from_events(_events())
+
+
 class TestLedgerFile:
     def test_round_trip(self, tmp_path: Path) -> None:
         ledger = L.Ledger(last_scan_at=D, updated_at=D)

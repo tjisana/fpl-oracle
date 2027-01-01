@@ -482,8 +482,10 @@ histories stay on record. 14 active creators from GW5.
       jobs save their errors in the bucket (2026-12-31).
 - [ ] Deploy the quieter, plain-English alerts from the laptop: `FplOracleAutopilot`,
       `FplOraclePicks`, `FplOracleCloudSession` (`infra/README.md`, "Alerts").
-- [ ] Find out why the autopilot crashed about 35 s in, on 30 Dec 03:15 and 14:15 and
-      31 Dec 10:15 UTC. The AWS logs have it; the next one lands in `errors.json`.
+- [x] Find out why the autopilot crashed about 35 s in, on 30 Dec 03:15 and 14:15 and
+      31 Dec 10:15 UTC. The 1 Jan 06:15 UTC crash was a 403 from bootstrap-static
+      (saved in `errors.json`), probably the same as the three earlier ones. Fixed:
+      the tick falls back to saved deadlines (at most 7 days old).
 
 ## Half-season review (GW1-17, 2026-12-29)
 

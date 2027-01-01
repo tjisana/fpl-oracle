@@ -567,7 +567,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--now is only allowed together with --dry-run")
 
     from fpl_oracle.fpl.client import get_bootstrap_static
-    from fpl_oracle.ingest.ledger import deadlines_from_events
+    from fpl_oracle.ingest.ledger import load_deadlines
     from fpl_oracle.logging_setup import configure_logging
     from fpl_oracle.roster.registry import REGISTRY
 
@@ -579,7 +579,9 @@ def main(argv: list[str] | None = None) -> int:
         clock = lambda: datetime.now(UTC)
     result = tick(
         clock=clock,
-        deadlines=deadlines_from_events(get_bootstrap_static()["events"]),
+        deadlines=load_deadlines(
+            lambda: get_bootstrap_static()["events"], clock(), save=not args.dry_run
+        ),
         registry=REGISTRY,
         uploads=YouTubeUploadsClient(),
         captions_enabled=not args.no_captions,

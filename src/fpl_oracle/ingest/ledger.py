@@ -15,22 +15,36 @@ video can sit in the wrong gameweek until the row is fixed by hand.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from fpl_oracle.ingest.classify import VideoKind
 from fpl_oracle.ingest.harvest import DEFAULT_STATE_DIR, atomic_write
 
 LedgerStatus = Literal["new", "pending", "ok", "needs_captions", "skipped"]
 
+# How old saved deadlines may be when the live fetch fails. Deadlines rarely
+# move, but an endless fallback would hide a permanent block.
+SAVED_DEADLINES_MAX_AGE = timedelta(days=7)
+
+logger = logging.getLogger(__name__)
+
 
 class GameweekDeadline(BaseModel):
     gameweek: int
     deadline: datetime
+
+
+class SavedDeadlines(BaseModel):
+    """The last deadlines fetched successfully (`ingest_state/deadlines.json`)."""
+
+    saved_at: AwareDatetime
+    deadlines: list[GameweekDeadline]
 
 
 class LedgerRow(BaseModel):
@@ -68,6 +82,57 @@ def deadlines_from_events(events: Sequence[Mapping[str, object]]) -> list[Gamewe
         if isinstance(raw, str) and isinstance(gw, int):
             out.append(GameweekDeadline(gameweek=gw, deadline=datetime.fromisoformat(raw)))
     return sorted(out, key=lambda d: d.deadline)
+
+
+def deadlines_path(state_dir: Path = DEFAULT_STATE_DIR) -> Path:
+    return state_dir / "deadlines.json"
+
+
+def _saved_deadlines(now: datetime, state_dir: Path) -> SavedDeadlines | None:
+    """The saved deadlines if the file is readable and recent enough, else None."""
+    path = deadlines_path(state_dir)
+    try:
+        saved = SavedDeadlines.model_validate_json(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:  # ValidationError is a ValueError
+        logger.warning("deadlines: %s is unreadable (%s)", path, type(e).__name__)
+        return None
+    if now - saved.saved_at > SAVED_DEADLINES_MAX_AGE:
+        logger.warning("deadlines: %s is too old (saved %s)", path, saved.saved_at.isoformat())
+        return None
+    return saved
+
+
+def load_deadlines(
+    fetch_events: Callable[[], Sequence[Mapping[str, object]]],
+    now: datetime,
+    state_dir: Path = DEFAULT_STATE_DIR,
+    *,
+    save: bool = True,
+) -> list[GameweekDeadline]:
+    """Live gameweek deadlines, remembered for the next time the fetch fails.
+    A failed fetch returns the saved ones; with none usable it re-raises the
+    fetch's own error. `save=False` writes nothing (dry run)."""
+    try:
+        deadlines = deadlines_from_events(fetch_events())
+    except Exception as e:
+        saved = _saved_deadlines(now, state_dir)
+        if saved is None:
+            raise
+        logger.warning(
+            "deadlines: live fetch failed (%s); using the ones saved %s",
+            e,
+            saved.saved_at.isoformat(),
+        )
+        return saved.deadlines
+    if deadlines and save:
+        try:
+            record = SavedDeadlines(saved_at=now, deadlines=deadlines)
+            atomic_write(deadlines_path(state_dir), record.model_dump_json(indent=2))
+        except Exception as e:  # noqa: BLE001 - remembering them must not fail the tick
+            logger.warning("deadlines: could not save them (%r)", e)
+    return deadlines
 
 
 def assign_gameweek(published_at: datetime, deadlines: Sequence[GameweekDeadline]) -> int | None:
